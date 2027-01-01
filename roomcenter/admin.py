@@ -63,12 +63,29 @@ async def state(req):
             c,
             """SELECT r.*,
            (SELECT count(*) FROM messages m WHERE m.room_id=r.id AND m.seq>r.cursor_seq) AS pending,
-           (SELECT count(*) FROM messages m WHERE m.room_id=r.id AND m.received>=%s) AS received,
+           (SELECT count(*) FROM messages m WHERE m.room_id=r.id AND m.received>=%s AND m.kind='group') AS received,
            (SELECT count(*) FROM replies b WHERE b.room_id=r.id AND b.created>=%s
               AND b.state IN ('succeeded','accepted','preview')) AS replied,
            (SELECT coalesce(sum(tokens),0)::bigint FROM runs j WHERE j.room_id=r.id AND j.started>=%s) AS tokens
            FROM rooms r WHERE %s::text IS NULL OR r.tenant_id=%s ORDER BY last_event DESC,r.id""",
             (now() - 86400,) * 3 + param,
+        )
+        stamp = now()
+        start = stamp - 86400
+        activity = await rows(
+            c,
+            """WITH events AS (
+             SELECT m.received AS ts,1 AS inbound,0 AS outbound FROM messages m
+                 JOIN rooms r ON r.id=m.room_id WHERE m.received>=%s AND m.kind='group'
+                 AND (%s::text IS NULL OR r.tenant_id=%s)
+             UNION ALL
+             SELECT b.created,0,1 FROM replies b JOIN rooms r ON r.id=b.room_id
+                 WHERE b.created>=%s AND b.state IN ('preview','accepted','succeeded')
+                 AND (%s::text IS NULL OR r.tenant_id=%s)
+             ) SELECT least(23,greatest(0,(ts-%s)/3600)) AS bucket,
+               sum(inbound) AS inbound,sum(outbound) AS outbound FROM events GROUP BY 1
+             ORDER BY 1""",
+            (start, *param, start, *param, start),
         )
         nodes = (
             await rows(c, "SELECT id,name,seen,capacity,online_count,error FROM nodes ORDER BY id")
@@ -91,7 +108,8 @@ async def state(req):
             rooms=rooms,
             profiles=profiles,
             audit=log,
-            server_time=now(),
+            server_time=stamp,
+            activity=activity,
         )
     )
 

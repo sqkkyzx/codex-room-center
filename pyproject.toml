@@ -17,6 +17,9 @@ dev = [
     "pytest>=9",
     "pytest-asyncio>=1.3",
 ]
+webtest = [
+    "playwright==1.58.0",
+]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
