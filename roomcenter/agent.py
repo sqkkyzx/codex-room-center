@@ -6,7 +6,9 @@ import re
 import aiohttp
 from aiohttp import web
 
+from . import conversation, providers
 from .core import STORE, body, now, number, one, rows, string, uid
+from .endpoints import endpoint
 
 routes = web.RouteTableDef()
 
@@ -16,15 +18,15 @@ def active(r, data):
         raise web.HTTPConflict(text="处理权已过期")
 
 
-async def chat_log(c, room_id, limit):
+async def chat_log(c, room_id, limit, last_seq):
     return await rows(
         c,
         """SELECT * FROM (
-        SELECT sender,body,kind,received AS stamp,mentioned,media_type FROM messages WHERE room_id=%s
-        UNION ALL SELECT '我',body,'outbound',created,false,1 FROM replies
+        SELECT sender,body,kind,received AS stamp,mentioned,media_type,seq FROM messages WHERE room_id=%s AND seq<=%s
+        UNION ALL SELECT '我',body,'outbound',created,false,1,NULL FROM replies
         WHERE room_id=%s AND state IN ('accepted','succeeded')
-        ) t ORDER BY stamp DESC LIMIT %s""",
-        (room_id, room_id, limit),
+        ) t ORDER BY stamp DESC,seq DESC NULLS FIRST LIMIT %s""",
+        (room_id, last_seq, room_id, limit),
     )
 
 
@@ -69,6 +71,9 @@ async def claim(req):
                 break
             batch.append(event)
             total += size
+        cfg = await providers.effective(c, r["profile_id"])
+        if not cfg or not cfg["secret"]:
+            return web.json_response({"wait": 5})
         run = uid()
         await c.execute(
             """INSERT INTO runs(id,room_id,first_seq,last_seq,state,started,live)
@@ -80,8 +85,20 @@ async def claim(req):
             (run, stamp + s.cfg.lease_seconds, stamp, r["id"]),
         )
         profile = await one(
-            c, "SELECT model,instructions,skill FROM profiles WHERE id=%s", (r["profile_id"],)
+            c,
+            "SELECT identity_text,instructions,skill FROM profiles WHERE id=%s",
+            (r["profile_id"],),
         )
+        profile.update({k: cfg[k] for k in ("model", "speed", "effort")})
+        profile["room_identity"] = r["identity_text"]
+        profile["skills"] = await rows(
+            c,
+            """SELECT s.name,s.content,ARRAY(SELECT jsonb_object_keys(s.docs)) AS documents
+               FROM skills s JOIN profile_skills ps ON ps.skill_id=s.id
+               WHERE ps.profile_id=%s ORDER BY ps.position""",
+            (r["profile_id"],),
+        )
+        channel = await one(c, "SELECT bot_name FROM channels WHERE id=%s", (r["channel_id"],))
         return web.json_response(
             dict(
                 run_id=run,
@@ -90,6 +107,9 @@ async def claim(req):
                 profile=profile,
                 live=can_send,
                 group=r["group_name"],
+                bot_name=channel["bot_name"],
+                remember=r["remember"],
+                preferences=await conversation.context(c, r, batch),
             )
         )
 
@@ -157,14 +177,21 @@ async def tools(req):
         tool = req.match_info["tool"]
         args = data.get("arguments", {})
         keys = {
-            "room_send": {"text"},
+            "room_send": {"text", "reply_to", "mention", "quote"},
+            "room_remember": {"seq", "excerpt"},
+            "room_reference": {"skill", "path"},
             "room_history": {"limit"},
             "room_remind": {"seconds", "note"},
         }
         if tool not in keys or not isinstance(args, dict) or set(args) - keys[tool]:
             raise web.HTTPBadRequest(text="未知工具或参数")
+        if tool == "room_reference":
+            return web.json_response(await conversation.reference(c, r, args))
+        if tool == "room_remember":
+            return web.json_response(await conversation.remember(c, r, args))
         if tool == "room_history":
-            log = await chat_log(c, r["id"], number(args, "limit", 1, 40, 15))
+            run = await one(c, "SELECT last_seq FROM runs WHERE id=%s", (r["active_run"],))
+            log = await chat_log(c, r["id"], number(args, "limit", 1, 40, 15), run["last_seq"])
             return web.json_response({"messages": log[::-1]})
         if tool == "room_remind":
             # One outstanding wakeup. Don't allow the model to self-schedule forever.
@@ -184,9 +211,9 @@ async def tools(req):
                 (wake, string(args, "note", 300), r["id"]),
             )
             return web.json_response({"wake_at": wake})
-        text = string(args, "text", 1800)
-        if not r["thread_id"] or len(text.encode()) > 3600 or "@所有人" in text:
-            raise web.HTTPBadRequest(text="会话未就绪或文本超出范围")
+        if not r["thread_id"]:
+            raise web.HTTPBadRequest(text="会话未就绪")
+        text, reply_to, mention = await conversation.outgoing(c, r, args)
         run = await one(c, "SELECT first_seq,live FROM runs WHERE id=%s", (r["active_run"],))
         prior = await one(
             c,
@@ -198,8 +225,8 @@ async def tools(req):
         state = "queued" if s.cfg.live and r["live"] and run["live"] else "preview"
         rid = uid()
         await c.execute(
-            """INSERT INTO replies(id,room_id,run_id,anchor,body,state,created,changed,generation)
-             VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+            """INSERT INTO replies(id,room_id,run_id,anchor,body,state,created,changed,generation,reply_to,mention)
+             VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
             (
                 rid,
                 r["id"],
@@ -210,6 +237,8 @@ async def tools(req):
                 now(),
                 now(),
                 r["generation"],
+                reply_to,
+                mention,
             ),
         )
     return web.json_response({"id": rid, "state": state})
@@ -220,6 +249,8 @@ async def responses(req):
     """Forward a Codex Responses stream without giving the container a tenant's API key."""
     s = req.app[STORE]
     data = await body(req)
+    if not s.cfg.allow_room_models:
+        raise web.HTTPConflict(text="临时预览未启用群聊模型")
     # Never proxy arbitrary URLs, headers, stored responses or tools hosted elsewhere.
     if data.get("stream") is not True or any(
         k in data for k in ("conversation", "previous_response_id", "background")
@@ -235,15 +266,11 @@ async def responses(req):
         r = await s.room(req, c)
         if not r["active_run"] or r["lease_until"] < now():
             raise web.HTTPConflict(text="当前没有活跃任务")
-        cfg = await one(
-            c,
-            """SELECT p.model,t.model_secret,t.request_limit FROM profiles p
-                JOIN tenants t ON p.tenant_id=t.id WHERE p.id=%s""",
-            (r["profile_id"],),
-        )
-        if not cfg["model_secret"] or data.get("model") != cfg["model"]:
+        cfg = await providers.effective(c, r["profile_id"])
+        if not cfg or not cfg["secret"] or data.get("model") != cfg["model"]:
             raise web.HTTPForbidden()
-        key = s.unseal(cfg["model_secret"])
+        client, url = endpoint(s, cfg["base_url"], "responses")
+        key = s.unseal(cfg["secret"])
         # Count forwarded requests atomically across all rooms of this tenant.
         cap = cfg["request_limit"]
         counter = await one(
@@ -265,9 +292,10 @@ async def responses(req):
             )
             return web.json_response({"error": "tenant daily request limit reached"}, status=429)
     data["store"] = False
+    providers.tune(data, cfg)
     try:
-        async with s.client.post(
-            s.cfg.responses,
+        async with client.post(
+            url,
             headers={
                 "Authorization": "Bearer " + key,
                 "Content-Type": "application/json",

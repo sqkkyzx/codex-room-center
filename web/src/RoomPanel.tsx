@@ -22,6 +22,9 @@ import {
 import { useEffect, useState } from "react";
 import {
   errorText,
+  effective,
+  speedNames,
+  effortNames,
   findName,
   fmt,
   time,
@@ -44,6 +47,8 @@ function Messages({ history }: { history: History }) {
       body: m.body,
       state: m.state,
       mentioned: false,
+      mention: m.mention,
+      reply_to: m.reply_to,
     })),
   ]
     .reverse()
@@ -60,6 +65,18 @@ function Messages({ history }: { history: History }) {
               <Tag color="blue" size="small">
                 @ 我
               </Tag>
+            )}
+            {"mention" in item && item.mention && (
+              <Tag size="small" color="blue">
+                @ {item.mention}
+              </Tag>
+            )}
+            {"reply_to" in item && item.reply_to && !item.mention && (
+              <small>
+                接{" "}
+                {history.messages.find((m) => m.seq === item.reply_to)
+                  ?.sender || "较早消息"}
+              </small>
             )}
             {item.state && (
               <Tag
@@ -178,6 +195,8 @@ export function RoomPanel({
     return () => controller.abort();
   }, [api, r.id, revision]);
   const live = state.live_allowed && r.live;
+  const profile = state.profiles.find((p) => p.id === r.profile_id);
+  const tuning = profile && effective(state, profile);
   return (
     <Drawer
       open
@@ -270,6 +289,24 @@ export function RoomPanel({
               <dd>{findName(state.nodes, r.node_id)}</dd>
             </>
           )}
+          {tuning && (
+            <>
+              <dt>模型服务</dt>
+              <dd>
+                {tuning.name} · {tuning.model}
+              </dd>
+              <dt>速度与推理</dt>
+              <dd>
+                {speedNames[tuning.speed]} · {effortNames[tuning.effort]}
+              </dd>
+            </>
+          )}
+          {r.identity_text && (
+            <>
+              <dt>本群设定</dt>
+              <dd>{r.identity_text}</dd>
+            </>
+          )}
           <dt>运行方式</dt>
           <dd>{r.mode === "always" ? "常驻" : "按需运行"}</dd>
           <dt>待处理</dt>
@@ -286,13 +323,38 @@ export function RoomPanel({
           options={[
             { label: "最近消息", value: "messages" },
             { label: "执行记录", value: "runs" },
+            ...(r.remember ? [{ label: "偏好", value: "preferences" }] : []),
           ]}
         />
         {error ? (
           <Alert type="error" title={error} />
         ) : !history ? (
           <p role="status">正在加载…</p>
-        ) : tab === "messages" ? (
+        ) : tab === "preferences" && r.remember ? (
+          <div className="fields">
+            <small>
+              只按当前群的昵称关联，同名成员可能混淆。摘录保留 30 天。
+            </small>
+            {history.preferences.length === 0 && <Empty title="暂无偏好" />}
+            {history.preferences.map((m) => (
+              <div className="spread" key={m.sender}>
+                <div className="grow">
+                  <strong className="truncate">{m.sender}</strong>
+                  <p className="instructions">{m.note}</p>
+                  <small>{time(m.changed)}</small>
+                </div>
+                <Button
+                  size="small"
+                  onClick={() =>
+                    open({ kind: "forget", room: r, sender: m.sender })
+                  }
+                >
+                  删除
+                </Button>
+              </div>
+            ))}
+          </div>
+        ) : tab !== "runs" ? (
           <Messages history={history} />
         ) : (
           <Runs history={history} />

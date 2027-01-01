@@ -2,7 +2,7 @@
 
 把 WorkTool 企微版收到的群消息交给 Codex。每个群保留一个原生 Codex 会话，普通发言和 @ 消息都可以进入上下文。Codex 自己判断是否接话、何时跟进，并通过 MCP 发言。没有调用发送工具时，群里不会出现任何输出。
 
-[本机预览](#本机预览) · [部署到 Kiri](docs/deployment.md) · [测试与验收](docs/testing.md) · [群聊 Skill](runtime/.agents/skills/room-chat/SKILL.md)
+[本机预览](#本机预览) · [AI 代填与模型配置](docs/settings.md) · [部署到 Kiri](docs/deployment.md) · [测试与验收](docs/testing.md) · [群聊 Skill](runtime/.agents/skills/room-chat/SKILL.md)
 
 ![控制台截图，使用虚构的阅读室数据](docs/overview.png)
 
@@ -10,17 +10,31 @@
 
 控制台使用 [Lobe UI](https://ui.lobehub.com/) 6、React 19 和 TypeScript。支持折叠侧栏、移动端抽屉、租户筛选及浅色、深色和跟随系统三种外观。截图来自浏览器验收，数据均为虚构。
 
+## 从几个关键词开始
+
+平台管理员在「管理 → 系统模型」配置代填专用连接。随后打开「Agent 模板」，在原有的输入框里写 **阿禾，摄影，毒舌，话少**，点击「AI 代填」，就能得到可编辑的身份设定和行为说明。也可以只润色其中一栏或单独优化一个群的补充设定。保存后才生效。
+
+[输入关键词](docs/ai-keywords.png) · [代填后的草稿](docs/ai-filled.png) · [系统模型](docs/system-model.png)
+
+- **模型服务**按租户保存多套 API Key、Base URL、模型、速度和推理强度。模板可跟随默认连接，也可以固定服务、模型或 Fast 档位。
+- **Skill 库**支持粘贴、上传 `SKILL.md` 或带文本参考资料的 ZIP。检查内容后安装，按模板勾选。
+- **群会话**保留各自的身份补充和独立 thread。可选记忆成员公开说过的称呼和兴趣，默认关闭。
+
+详见[代填权限、用量、身份、Skill 和切换模型的影响](docs/settings.md)。
+
 ## 一条消息怎样变成一次对话
 
 1. WorkTool 向各机器人独立的回调地址推送消息。Center 按机器人、群类型、群名和备注精确匹配，在 PostgreSQL 落库去重后立即应答。私聊、未知群和本机昵称的消息会被忽略。
 2. 节点向 Center 领取运行计划。每个活跃群占用一个 Kiri 容器、一个网络和一份独立数据目录。同群串行处理，每轮最多 25 条。不同群可以同时工作。
-3. 容器内的 Codex CLI 通过 [App Server](https://learn.chatgpt.com/docs/app-server) 启动或恢复原来的 thread，加载内置的 `room-chat` 和可选业务 Skill。模型调用使用租户独立的 OpenAI API Key。
+3. 容器内的 Codex CLI 通过 [App Server](https://learn.chatgpt.com/docs/app-server) 启动或恢复原来的 thread，加载内置的 `room-chat` 和可选业务 Skill。Center 根据模板选择租户的 Responses 服务，群容器不持有上游密钥。
 4. Codex 可以沉默，也可以调用下表中的 MCP 工具。Center 只投递经授权的发送请求。模型的最终答复、分析过程、运行日志都不会自动转发。
 
 | 工具 | 允许的动作 |
 | --- | --- |
 | `room_history` | 读取当前群最多 40 条近期记录 |
-| `room_send` | 向当前群提交一条纯文本，目标由服务端锁定，同一批消息最多一次 |
+| `room_send` | 向当前群提交一条文本。可选接较早的消息、@ 发言人或添加文字摘引。同一批消息最多一次 |
+| `room_reference` | 按需读取当前模板已绑定的 Skill 文本资料 |
+| `room_remember` | 开启偏好功能后，保存本群发言者说过的短摘录 |
 | `room_remind` | 60 秒至 24 小时后唤醒原会话再判断，每群保留一个待办，禁止提醒递归 |
 
 **常驻**保留运行环境。**按需**在空闲 10 分钟后回收容器，新消息或到期提醒会让它带着原工作目录和 thread 回来。两种模式都由事件触发，空闲时不持续向模型发请求。节点容量不足时优先处理进行中的任务和积压消息。
@@ -36,6 +50,8 @@ uv run --frozen python -m scripts.preview --demo
 ```
 
 打开 [本机控制台](http://127.0.0.1:8080)，输入终端显示的临时管理密钥。可加 `--port 8090` 换端口。`--demo` 预置阅读室的 7 个群、2 个模拟节点和 24 小时示例数据。节点心跳为启动时的快照，稍后会显示离线。省略 `--demo` 可从空库创建租户、机器人、节点和群绑定。预览不会启动节点或发信任务，无需真实凭据。按 Ctrl+C 后清理临时数据库。
+
+本机预览默认禁止调用外部模型。要使用真实代填或获取模型列表，启动时另加 `--allow-system-model` 并配置测试连接，可能产生费用。群聊推理和发信仍关闭。
 
 想验证 Codex 实际加载 Skill、调用工具和恢复会话，可按[测试说明](docs/testing.md)运行脚本化模型测试，不需要模型账号或真实微信群。
 

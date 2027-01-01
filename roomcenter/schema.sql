@@ -77,3 +77,58 @@ CREATE TABLE IF NOT EXISTS model_usage(
     utc_day bigint NOT NULL, requests int NOT NULL,
     PRIMARY KEY(tenant_id,utc_day)
 );
+
+-- Connections are reusable within a tenant. Only Center decrypts secrets.
+CREATE TABLE IF NOT EXISTS providers(
+    id text PRIMARY KEY, tenant_id text NOT NULL REFERENCES tenants(id),
+    name text NOT NULL, base_url text NOT NULL, secret text,
+    model text NOT NULL, effort text NOT NULL DEFAULT 'auto', speed text NOT NULL DEFAULT 'auto',
+    is_default boolean NOT NULL DEFAULT false, UNIQUE(tenant_id,id), UNIQUE(tenant_id,name)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS tenant_default ON providers(tenant_id) WHERE is_default;
+
+-- Migrate the original per-tenant key in place, without decrypting it or changing old model choices.
+INSERT INTO providers(id,tenant_id,name,base_url,secret,model,is_default)
+    SELECT id,id,'OpenAI','https://api.openai.com/v1',model_secret,'gpt-5.4',true
+    FROM tenants WHERE model_secret IS NOT NULL;
+UPDATE tenants SET model_secret=NULL WHERE model_secret IS NOT NULL;
+
+ALTER TABLE profiles ADD COLUMN IF NOT EXISTS identity_text text NOT NULL DEFAULT '';
+ALTER TABLE profiles ADD COLUMN IF NOT EXISTS provider_id text;
+ALTER TABLE profiles ADD COLUMN IF NOT EXISTS effort text NOT NULL DEFAULT 'inherit';
+ALTER TABLE profiles ADD COLUMN IF NOT EXISTS speed text NOT NULL DEFAULT 'inherit';
+DO $$ BEGIN
+    ALTER TABLE profiles ADD CONSTRAINT profile_provider
+        FOREIGN KEY(tenant_id,provider_id) REFERENCES providers(tenant_id,id);
+EXCEPTION WHEN duplicate_object THEN NULL;
+END $$;
+
+CREATE TABLE IF NOT EXISTS skills(
+    id text PRIMARY KEY, tenant_id text NOT NULL REFERENCES tenants(id),
+    name text NOT NULL, description text NOT NULL, content text NOT NULL,
+    docs jsonb NOT NULL DEFAULT '{}', UNIQUE(tenant_id,id), UNIQUE(tenant_id,name)
+);
+CREATE TABLE IF NOT EXISTS profile_skills(
+    tenant_id text NOT NULL, profile_id text NOT NULL, skill_id text NOT NULL,
+    position smallint NOT NULL, PRIMARY KEY(profile_id,skill_id),
+    FOREIGN KEY(tenant_id,profile_id) REFERENCES profiles(tenant_id,id) ON DELETE CASCADE,
+    FOREIGN KEY(tenant_id,skill_id) REFERENCES skills(tenant_id,id)
+);
+
+ALTER TABLE rooms ADD COLUMN IF NOT EXISTS identity_text text NOT NULL DEFAULT '';
+ALTER TABLE rooms ADD COLUMN IF NOT EXISTS remember boolean NOT NULL DEFAULT false;
+CREATE TABLE IF NOT EXISTS preferences(
+    room_id text NOT NULL REFERENCES rooms(id), sender text NOT NULL,
+    note text NOT NULL, source_seq bigint NOT NULL, changed bigint NOT NULL,
+    PRIMARY KEY(room_id,sender)
+);
+ALTER TABLE replies ADD COLUMN IF NOT EXISTS reply_to bigint;
+ALTER TABLE replies ADD COLUMN IF NOT EXISTS mention text;
+
+-- The form assistant is a separate platform service. It has no room or tenant credentials.
+CREATE TABLE IF NOT EXISTS system_model(
+    id integer PRIMARY KEY CHECK(id=1), name text NOT NULL, base_url text NOT NULL,
+    secret text NOT NULL, model text NOT NULL, speed text NOT NULL, effort text NOT NULL,
+    enabled boolean NOT NULL, tenant_access boolean NOT NULL, request_limit integer NOT NULL,
+    utc_day bigint NOT NULL DEFAULT 0, requests integer NOT NULL DEFAULT 0
+);

@@ -117,7 +117,11 @@ async def dispatch(store):
     command = item["command_id"]
     try:
         if sending:
-            command = await wt.send(item["target"], item["body"])
+            command = await wt.send(
+                item["target"],
+                item["body"],
+                **({"mention": item["mention"]} if item["mention"] else {}),
+            )
             state = "accepted" if command else "unknown"
         else:
             status = await wt.status(command)
@@ -133,8 +137,15 @@ async def dispatch(store):
 
 
 async def worker(store):
+    from .conversation import TTL
+
+    next_cleanup = 0
     while True:
         try:
+            if now() >= next_cleanup:
+                async with store.db.connection() as c:
+                    await c.execute("DELETE FROM preferences WHERE changed<=%s", (now() - TTL,))
+                next_cleanup = now() + 3600
             await dispatch(store)
         except Exception as exc:
             # Never propagate an upstream URL or a key into logs.

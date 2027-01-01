@@ -14,6 +14,7 @@ from cryptography.fernet import Fernet
 from node.__main__ import center_spec, start_center
 from node.kiri import Kiri
 from node.manager import Manager, Policy
+from tests.test_assistant import DRAFT, FORM, stream
 from tests.test_center import call, setup
 from tests.test_codex import answer, sse
 from tests.test_messages import EVENT
@@ -55,6 +56,11 @@ async def run(k, host, tag, root):
 
     async def model(req):
         hits.append(await req.json())
+        if req.path == "/edge/v1/responses":
+            assert req.headers["Authorization"] == "Bearer test-only-gateway"
+            assert hits[-1]["model"] == "gpt-5.4-mini"
+            assert hits[-1]["service_tier"] == "fast"
+            assert hits[-1]["reasoning"]["effort"] == "low"
         i = len(hits)
         item = answer(i)
         if i in (1, 4, 6):
@@ -64,6 +70,8 @@ async def run(k, host, tag, root):
                 if reminder
                 else {"text": "测试回复" if i == 1 else "稍后跟进"}
             )
+            if i == 1:
+                args.update(reply_to=first_seq, mention=True)
             item = {
                 "type": "function_call",
                 "id": f"fc_{i}",
@@ -75,6 +83,14 @@ async def run(k, host, tag, root):
             }
         return web.Response(text=sse(i, item), content_type="text/event-stream")
 
+    async def draft(req):
+        assert req.headers["Authorization"] == "Bearer test-only-assistant"
+        data = await req.json()
+        form = json.loads(data["input"][0]["content"][0]["text"])
+        assert form["draft"] == {k: FORM[k] for k in DRAFT}
+        assert data["model"] == "gpt-5.4-mini" and "tools" not in data
+        return stream(DRAFT)
+
     async def send(req):
         sent.append(await req.json())
         return web.json_response({"code": 0, "data": "test-ack"})
@@ -82,7 +98,9 @@ async def run(k, host, tag, root):
     async def receipt(req):
         return web.json_response({"code": 0, "data": [{"messageId": "test-ack", "rawSuccess": 0}]})
 
+    fake.router.add_post("/author/v1/responses", draft)
     fake.router.add_post("/responses", model)
+    fake.router.add_post("/edge/v1/responses", model)
     fake.router.add_post("/wework/sendRawMessage", send)
     fake.router.add_get("/robot/rawMsg/list", receipt)
     runner = web.AppRunner(fake, access_log=None)
@@ -146,7 +164,7 @@ async def run(k, host, tag, root):
     spec["Cmd"] = [
         "-c",
         "from dataclasses import replace;from roomcenter.server import app,Config,web;"
-        f"cfg=replace(Config.env(),responses='{local}/responses',worktool='{local}',idle_seconds=20);"
+        f"cfg=replace(Config.env(),responses='{local}/responses',worktool='{local}',idle_seconds=20,model_base_urls=('https://api.openai.com/v1','{local}/edge/v1','{local}/author/v1'));"
         "web.run_app(app(cfg),host='0.0.0.0',port=8080,access_log=None)",
     ]
     spec["HostConfig"]["PortBindings"]["8080/tcp"][0]["HostIp"] = host
@@ -163,6 +181,18 @@ async def run(k, host, tag, root):
 
         await wait_for(ready, 25)
         print("Center + PostgreSQL healthy", flush=True)
+        await call(
+            http,
+            "/api/system-model",
+            admin,
+            api_key="test-only-assistant",
+            base_url=local + "/author/v1",
+            model="gpt-5.4-mini",
+            request_limit=3,
+        )
+        res = await call(http, "/api/assistant/fill", admin, **FORM)
+        assert res == {"draft": DRAFT} and not sent and not hits
+        print("AI keyword draft with isolated system model, no tenant or send required", flush=True)
         f = await setup(http, live=True, admin_key=admin, public_url=api)
         other = await setup(
             http,
@@ -204,10 +234,14 @@ async def run(k, host, tag, root):
         try:
             for _ in range(2):
                 await call(http, f.hook, **dict(EVENT, messageId="one"))
+            first_seq = (await call(http, f.path + "/history", f.tenant_key, "GET"))["messages"][0][
+                "seq"
+            ]
             await wait_for(delivered, 60)
             original = await thread()
             assert original and len(sent) == 1
             assert sent[0]["list"][0]["titleList"] == [EVENT["groupRemark"]]
+            assert sent[0]["list"][0]["atList"] == [EVENT["receivedName"]]
             print(
                 "Unmentioned message -> room skill -> MCP -> mock WorkTool, execution confirmed",
                 flush=True,
@@ -215,12 +249,52 @@ async def run(k, host, tag, root):
             await call(http, f.path, admin, "PATCH", enabled=False)
             await manager.sync()
             assert not any(c["Labels"].get("io.roomcenter.room") == f.id for c in await k.list())
-            await call(http, f.path, admin, "PATCH", enabled=True)
+            provider = await call(
+                http,
+                "/api/providers",
+                f.tenant_key,
+                name="本地测试",
+                api_key="test-only-gateway",
+                model="gpt-5.4-mini",
+                speed="fast",
+                effort="low",
+                base_url=local + "/edge/v1",
+            )
+            skill = await call(
+                http,
+                "/api/skills",
+                f.tenant_key,
+                content="---\nname: test-book\ndescription: 仅测试参考资料\n---\n\n本周活动时间另行通知。",
+            )
+            await call(
+                http,
+                "/api/profiles/" + f.tenant["profile_id"],
+                f.tenant_key,
+                "PATCH",
+                provider_id=provider["id"],
+                identity_text="热爱古籍的群友",
+                skill_ids=[skill["id"]],
+            )
+            await call(http, f.path, admin, "PATCH", enabled=True, identity_text="本群使用昵称秋枫")
             await call(http, f.hook, **dict(EVENT, messageId="two", spoken="好的谢谢"))
             await wait_for(silence, 60)
             assert original == await thread()
             assert len(sent) == 1 and len(hits) == 3
-            assert "今天开门吗" in json.dumps(hits[-1]["input"], ensure_ascii=False)
+            second = json.dumps(hits[-1]["input"], ensure_ascii=False)
+            assert all(
+                v in second
+                for v in (
+                    "今天开门吗",
+                    "本周活动时间另行通知",
+                    "热爱古籍的群友",
+                    "本群使用昵称秋枫",
+                )
+            )
+            assert hits[-1]["model"] == "gpt-5.4-mini" and hits[-1]["service_tier"] == "fast"
+            print(
+                "Targeted @, installed skill, updated identity, gateway, Fast and reasoning verified. PASS",
+                flush=True,
+            )
             print(
                 "Removed and recreated runtime; same thread + history, silent follow-up. PASS",
                 flush=True,

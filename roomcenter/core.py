@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import base64
 import hashlib
 import hmac
@@ -15,6 +16,8 @@ from cryptography.fernet import Fernet
 from psycopg.rows import dict_row
 from psycopg_pool import AsyncConnectionPool
 from uuid6 import uuid7
+
+from .endpoints import normalize_base, public_socket
 
 
 def now():
@@ -85,11 +88,14 @@ class Config:
     public_url: str
     live: bool = False
     worktool: str = "https://api.worktool.ymdyes.cn"
-    responses: str = "https://api.openai.com/v1/responses"
+    responses: str | None = None  # Explicit override for local integration tests.
     dispatcher: bool = True
     idle_seconds: int = 600
     lease_seconds: int = 90
     dedup_seconds: int = 3
+    model_base_urls: tuple[str, ...] = ()
+    allow_console_models: bool = True
+    allow_room_models: bool = True
 
     @classmethod
     def env(cls):
@@ -98,6 +104,11 @@ class Config:
             os.environ["ADMIN_TOKEN"],
             os.environ["CENTER_KEY"],
             os.environ["PUBLIC_URL"].rstrip("/"),
+            model_base_urls=tuple(
+                normalize_base(u.strip())
+                for u in os.getenv("MODEL_BASE_URLS", "").split(",")
+                if u.strip()
+            ),
             live=os.getenv("ENABLE_LIVE_SEND") == "1",
             idle_seconds=int(os.getenv("IDLE_SECONDS", "600")),
             dedup_seconds=int(os.getenv("DEDUP_SECONDS", "3")),
@@ -109,6 +120,7 @@ class Store:
         if len(cfg.admin) < 32 or not cfg.admin.isascii() or cfg.admin == cfg.encryption_key:
             raise ValueError("Use distinct long ADMIN_TOKEN and CENTER_KEY")
         self.cfg = cfg
+        self.draft_slots = asyncio.Semaphore(4)
         self.cipher = Fernet(cfg.encryption_key)
         self.db = AsyncConnectionPool(
             cfg.dsn,
@@ -153,7 +165,15 @@ class Store:
             trust_env=False,
         )
 
+        self.public_client = aiohttp.ClientSession(
+            connector=aiohttp.TCPConnector(socket_factory=public_socket),
+            timeout=aiohttp.ClientTimeout(total=12),
+            cookie_jar=aiohttp.DummyCookieJar(),
+            trust_env=False,
+        )
+
     async def close(self):
+        await self.public_client.close()
         await self.client.close()
         await self.db.close()
 

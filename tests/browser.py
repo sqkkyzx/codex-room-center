@@ -15,6 +15,7 @@ from roomcenter.core import STORE, Config, issue
 from roomcenter.server import app
 from scripts.demo import sample_activity
 from scripts.frontend import ensure_frontend
+from tests.browser_catalog import configure_assistant, settings
 
 
 async def interact(browser, server, cfg):
@@ -41,6 +42,12 @@ async def interact(browser, server, cfg):
 
     async def screenshot(name):
         if os.getenv("UI_CAPTURE"):
+            # Wait for the modal's spring transition before capturing the documentation.
+            if await page.locator("#modal").is_visible():
+                await page.wait_for_function("""() => {
+                    const modal = document.querySelector('#modal');
+                    return !modal || Math.abs(modal.getBoundingClientRect().width - modal.offsetWidth) < 0.6;
+                }""")
             await page.screenshot(
                 animations="disabled", path=os.path.join(os.environ["UI_CAPTURE"], name + ".png")
             )
@@ -80,6 +87,7 @@ async def interact(browser, server, cfg):
         await expect(btn("展开侧栏")).to_be_visible()
         await btn("展开侧栏").click()
         await screenshot("start")
+        await configure_assistant(page, btn, link, submit, screenshot)
         await btn("新建租户").click()
         await submit(dict(name="青苔阅读室", model_key="mock-key"))
         tenant = await copy_value()
@@ -132,8 +140,10 @@ async def interact(browser, server, cfg):
         await btn("关闭").click()
         await link("Agent 模板").click()
         await btn("复制为新模板").click()
+        await page.locator("#modal").get_by_role("button", name="Skills", exact=True).click()
         await submit(dict(name="活动助理", skill="仅参考阅读室公告。"))
         await expect(page.get_by_text("活动助理", exact=True)).to_be_visible()
+        await settings(page, server.app[STORE], btn, link, submit, screenshot)
         await sample_activity(server.app[STORE])
         await link("会话总览").click()
         await btn("刷新数据").click()
@@ -226,8 +236,9 @@ async def interact(browser, server, cfg):
         await btn("导航菜单").click()
         await expect(link("租户管理")).to_be_visible()
         await expect(link("计算节点")).to_have_count(0)
+        await expect(link("系统模型")).to_have_count(0)
         await link("租户管理").click()
-        await expect(btn("模型密钥")).to_be_visible()
+        await expect(btn("模型配置")).to_be_visible()
         await expect(btn("请求上限")).to_have_count(0)
         await expect(btn("轮换访问密钥")).to_have_count(0)
         assert "另一家阅读室" not in await page.locator("#main").inner_text()

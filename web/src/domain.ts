@@ -1,5 +1,14 @@
 export type Page =
-  "home" | "rooms" | "channels" | "profiles" | "tenants" | "nodes" | "audit";
+  | "home"
+  | "rooms"
+  | "channels"
+  | "profiles"
+  | "providers"
+  | "system"
+  | "skills"
+  | "tenants"
+  | "nodes"
+  | "audit";
 export type Resource = Exclude<Page, "home" | "audit">;
 export type Named = { id: string; name: string };
 export type Tenant = Named & {
@@ -13,12 +22,36 @@ export type Channel = Named & {
   bot_name: string;
   last_event: number;
 };
-export type Profile = Named & {
-  tenant_id: string;
-  model: string;
-  instructions: string;
-  skill: string;
+export type Tuning = { model: string; speed: string; effort: string };
+export type Provider = Named &
+  Tuning & {
+    tenant_id: string;
+    base_url: string;
+    is_default: boolean;
+    ready: boolean;
+  };
+export type SystemModel = Tuning & {
+  name: string;
+  base_url: string;
+  enabled: boolean;
+  tenant_access: boolean;
+  request_limit: number;
+  requests: number;
 };
+export type Skill = Named & {
+  tenant_id: string;
+  description: string;
+  documents: string[];
+};
+export type Profile = Named &
+  Tuning & {
+    identity_text: string;
+    provider_id: string | null;
+    skill_ids: string[];
+    tenant_id: string;
+    instructions: string;
+    skill: string;
+  };
 export type Compute = Named & {
   capacity: number;
   online_count: number;
@@ -34,6 +67,8 @@ export type Room = {
   tenant_id: string;
   channel_id: string;
   profile_id: string;
+  identity_text: string;
+  remember: boolean;
   node_id: string | null;
   mode: "always" | "adaptive";
   enabled: boolean;
@@ -57,6 +92,11 @@ export type Snapshot = {
   tenants: Tenant[];
   channels: Channel[];
   profiles: Profile[];
+  providers: Provider[];
+  skills: Skill[];
+  model_listing: boolean;
+  draft_enabled: boolean;
+  system_model: SystemModel | null;
   nodes: Compute[];
   rooms: Room[];
   audit: {
@@ -69,6 +109,7 @@ export type Snapshot = {
   activity: { bucket: number; inbound: number; outbound: number }[];
 };
 export type History = {
+  preferences: { sender: string; note: string; changed: number }[];
   messages: {
     seq: number;
     kind: string;
@@ -81,6 +122,8 @@ export type History = {
     id: string;
     body: string;
     anchor: number;
+    reply_to: number | null;
+    mention: string | null;
     state: string;
     created: number;
   }[];
@@ -95,8 +138,14 @@ export type History = {
 export type DialogAction =
   | { kind: "tenants" | "nodes" | "channels" }
   | { kind: "rooms"; channel?: Channel }
-  | { kind: "profiles"; source?: Profile }
-  | { kind: "quota" | "model"; tenant: Tenant }
+  | { kind: "profiles"; source?: Profile; edit?: boolean }
+  | { kind: "system" | "removeSystem" }
+  | { kind: "providers"; source?: Provider; tenantId?: string; copy?: boolean }
+  | { kind: "skills"; source?: Skill; inspect?: boolean }
+  | { kind: "activate" | "removeProvider"; source: Provider }
+  | { kind: "removeSkill"; source: Skill }
+  | { kind: "forget"; room: Room; sender: string }
+  | { kind: "quota"; tenant: Tenant }
   | {
       kind: "rotate";
       resource: "tenants" | "channels" | "nodes";
@@ -107,7 +156,7 @@ export type DialogAction =
 export type Result = { id: string; token?: string; callback?: string };
 export type Client = <T>(
   path: string,
-  method?: "GET" | "POST" | "PATCH",
+  method?: "GET" | "POST" | "PATCH" | "DELETE",
   body?: object,
   signal?: AbortSignal,
 ) => Promise<T>;
@@ -123,21 +172,32 @@ export const titles: Record<Resource, string> = {
   rooms: "绑定会话",
   channels: "接入机器人",
   profiles: "新建模板",
+  skills: "安装 Skill",
+  providers: "添加服务",
+  system: "配置系统模型",
 };
 export const pages: Record<Page, string> = {
   home: "会话总览",
   rooms: "群会话",
   channels: "机器人接入",
   profiles: "Agent 模板",
+  skills: "Skill 库",
+  providers: "模型服务",
+  system: "系统模型",
   tenants: "租户管理",
   nodes: "计算节点",
   audit: "操作记录",
 };
 export const descriptions: Record<Page, string> = {
   home: "近 24 小时的群消息、Agent 回复和资源用量",
+  system:
+    "供控制台 AI 代填使用。单独管理密钥和每日额度，不影响群聊的模型选择。",
   rooms: "每个群保留独立的 Codex 会话和工作目录。",
   channels: "接收已绑定群的消息，包含没有 @ 机器人的发言。",
-  profiles: "设置模型、行为说明与业务 Skill，复制模板可以保留原版本。",
+  profiles: "设置身份、发言习惯、模型和 Skill。每个群还可以补充自己的设定。",
+  skills: "安装到租户后，在 Agent 模板里勾选需要的 Skill。",
+  providers:
+    "每个租户可保存多套 Responses 连接。模板可以跟随默认服务，也可以单独指定。",
   tenants: "管理各租户的访问权限、模型密钥和每日请求上限。",
   nodes: "查看 Kiri 节点的心跳和容器容量。",
   audit: "最近 50 条配置变更与会话授权记录",
@@ -165,7 +225,19 @@ const labels: Record<string, string> = {
   "room.paused": "暂停会话",
   "room.note": "追加指令",
   "tenant.limit": "调整请求上限",
+  "assistant.changed": "更新系统模型",
+  "assistant.removed": "移除系统模型",
+  "assistant.requested": "请求 AI 代填",
   "model.changed": "更新模型凭据",
+  "provider.created": "添加模型服务",
+  "provider.updated": "编辑模型服务",
+  "provider.deleted": "移除模型服务",
+  "provider.default": "切换默认服务",
+  "profile.updated": "更新模板",
+  "skill.installed": "安装 Skill",
+  "skill.updated": "更新 Skill",
+  "skill.removed": "移除 Skill",
+  "room.forgot": "移除成员偏好",
   "profile.created": "创建模板",
   "node.created": "注册节点",
   "channel.created": "接入机器人",
@@ -266,5 +338,42 @@ export function createClient(key: string, expire: () => void): Client {
     if (!result.ok)
       throw new Error((await result.text()).slice(0, 140) || "请求失败");
     return (await result.json()) as T;
+  };
+}
+
+export const speedNames: Record<string, string> = {
+  inherit: "跟随服务",
+  auto: "自动",
+  default: "标准",
+  fast: "Fast",
+};
+export const effortNames: Record<string, string> = {
+  inherit: "跟随服务",
+  auto: "自动",
+  none: "无",
+  minimal: "最低",
+  low: "低",
+  medium: "中",
+  high: "高",
+  xhigh: "极高",
+};
+export function selectedProvider(state: Snapshot, profile: Profile) {
+  return state.providers.find(
+    (item) =>
+      item.tenant_id === profile.tenant_id &&
+      (profile.provider_id ? item.id === profile.provider_id : item.is_default),
+  );
+}
+export function effective(state: Snapshot, profile: Profile) {
+  const provider = selectedProvider(state, profile);
+  return {
+    name: provider?.name || "未配置",
+    model: profile.model || provider?.model || "尚未选择",
+    speed:
+      profile.speed === "inherit" ? provider?.speed || "auto" : profile.speed,
+    effort:
+      profile.effort === "inherit"
+        ? provider?.effort || "auto"
+        : profile.effort,
   };
 }

@@ -42,6 +42,7 @@ async def main():
             values.update(
                 LISTEN="0.0.0.0",
                 PORT="8080",
+                MODEL_BASE_URLS=os.getenv("MODEL_BASE_URLS", ""),
                 ENABLE_LIVE_SEND=os.getenv("ENABLE_LIVE_SEND", "0"),
                 DEDUP_SECONDS=os.getenv("DEDUP_SECONDS", "3"),
                 IDLE_SECONDS=os.getenv("IDLE_SECONDS", "600"),

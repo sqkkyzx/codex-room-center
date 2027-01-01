@@ -14,6 +14,12 @@ import {
 import { MetricStrip, PageToolbar, Surface } from "@lobehub/ui/dashboard";
 import {
   ArrowRight,
+  Pencil,
+  Sparkles,
+  Star,
+  Trash2,
+  BookOpen,
+  RefreshCw,
   Bot,
   Building,
   ChevronRight,
@@ -33,6 +39,10 @@ import {
 import { useState } from "react";
 import {
   filterOptions,
+  effective,
+  speedNames,
+  effortNames,
+  selectedProvider,
   findName,
   fmt,
   since,
@@ -356,6 +366,7 @@ export function Dashboard({ state, navigate, open, showRoom }: Controls) {
 
 export function Directory({
   page,
+  navigate,
   state,
   showRoom,
   open,
@@ -455,15 +466,6 @@ export function Directory({
         )}
       </Surface>
     );
-  if (!state[page].length)
-    return (
-      <Surface>
-        <Empty
-          icon={page === "nodes" ? Server : page === "tenants" ? Building : Bot}
-          title="暂无记录"
-        />
-      </Surface>
-    );
   const who = (name: string, meta: string) => (
     <div className="identity">
       <Face name={name} />
@@ -473,6 +475,105 @@ export function Directory({
       </div>
     </div>
   );
+  if (page === "system") {
+    const cfg = state.system_model;
+    return (
+      <div className="system-grid">
+        <Surface title="AI 代填" padded>
+          {cfg ? (
+            <div className="fields">
+              <div className="spread">
+                {who(cfg.name, cfg.model)}
+                <Tag color={cfg.enabled ? "success" : "default"}>
+                  {cfg.enabled ? "已启用" : "已停用"}
+                </Tag>
+              </div>
+              <code className="endpoint-label">{cfg.base_url}</code>
+              <dl className="details">
+                <dt>API Key</dt>
+                <dd>已配置</dd>
+                <dt>服务速度</dt>
+                <dd>{speedNames[cfg.speed]}</dd>
+                <dt>推理强度</dt>
+                <dd>{effortNames[cfg.effort]}</dd>
+                <dt>使用范围</dt>
+                <dd>
+                  {cfg.tenant_access ? "平台和租户管理员" : "仅平台管理员"}
+                </dd>
+                <dt>今日请求 · UTC</dt>
+                <dd>
+                  {fmt(cfg.requests)} /{" "}
+                  {cfg.request_limit ? fmt(cfg.request_limit) : "不限"}
+                </dd>
+              </dl>
+              <div className="actions">
+                <Button
+                  size="small"
+                  icon={Trash2}
+                  variant="ghost"
+                  onClick={() => open({ kind: "removeSystem" })}
+                >
+                  移除系统模型
+                </Button>
+              </div>
+            </div>
+          ) : (
+            <Empty
+              icon={Sparkles}
+              title="尚未配置系统模型"
+              description="添加一套支持 Responses 的连接，即可用关键词生成角色设定。"
+            />
+          )}
+        </Surface>
+        <Surface title="写几个词，生成群友设定" padded>
+          <div className="fields">
+            <p>在「身份设定」或「行为说明」里直接写几个关键词。</p>
+            <p className="settings-meta">
+              阿禾，喜欢摄影和老电影，偶尔接梗，话少
+            </p>
+            <p>
+              点「AI
+              代填」同时完善两栏，或只优化其中一栏。生成结果可以撤销，保存后才会生效。
+            </p>
+            <small>
+              只发送正在编辑的两栏文字或本群补充设定，不读取聊天记录。每次点击可能产生模型费用。
+            </small>
+            {!state.model_listing && (
+              <small>
+                当前为离线预览。使用 --allow-system-model
+                启动临时预览后才可调用。
+              </small>
+            )}
+            <Button icon={ArrowRight} onClick={() => navigate("profiles")}>
+              前往 Agent 模板
+            </Button>
+          </div>
+        </Surface>
+      </div>
+    );
+  }
+  if (!state[page].length)
+    return (
+      <Surface>
+        <Empty
+          icon={page === "nodes" ? Server : page === "tenants" ? Building : Bot}
+          title={
+            page === "providers"
+              ? "添加第一套模型服务"
+              : page === "skills"
+                ? "安装第一个 Skill"
+                : "暂无记录"
+          }
+          description={
+            page === "skills"
+              ? "可直接粘贴 SKILL.md，或上传含参考资料的 ZIP。"
+              : page === "providers"
+                ? "准备好 API Key 和 Base URL，即可设置模型、Fast 与推理强度。"
+                : undefined
+          }
+        />
+      </Surface>
+    );
   const buttons = (
     label: string,
     id: string,
@@ -525,9 +626,17 @@ export function Directory({
                 variant="ghost"
                 size="small"
                 icon={KeyRound}
-                onClick={() => open({ kind: "model", tenant: t })}
+                onClick={() =>
+                  open({
+                    kind: "providers",
+                    tenantId: t.id,
+                    source: state.providers.find(
+                      (p) => p.tenant_id === t.id && p.is_default,
+                    ),
+                  })
+                }
               >
-                模型密钥
+                模型配置
               </Button>
               {state.admin && (
                 <>
@@ -585,28 +694,198 @@ export function Directory({
             </div>
           </Surface>
         ))}
+      {page === "providers" &&
+        state.providers.map((p) => {
+          const count = state.profiles.filter(
+            (v) => selectedProvider(state, v)?.id === p.id,
+          ).length;
+          return (
+            <Surface
+              className={
+                "entity provider" + (p.is_default ? " current-provider" : "")
+              }
+              key={p.id}
+              padded
+            >
+              <div className="spread">
+                {who(p.name, findName(state.tenants, p.tenant_id))}
+                {p.is_default ? (
+                  <Tag color="success">租户默认</Tag>
+                ) : (
+                  <Button
+                    size="small"
+                    icon={Star}
+                    onClick={() => open({ kind: "activate", source: p })}
+                  >
+                    设为默认
+                  </Button>
+                )}
+              </div>
+              <code className="endpoint-label">{p.base_url}</code>
+              <dl className="details">
+                <dt>模型</dt>
+                <dd>{p.model}</dd>
+                <dt>服务速度</dt>
+                <dd>
+                  <Tag color={p.speed === "fast" ? "blue" : "default"}>
+                    {speedNames[p.speed]}
+                  </Tag>
+                </dd>
+                <dt>推理强度</dt>
+                <dd>{effortNames[p.effort]}</dd>
+                <dt>API Key</dt>
+                <dd>
+                  <Badge
+                    status={p.ready ? "success" : "warning"}
+                    text={p.ready ? "已配置" : "待配置"}
+                  />
+                </dd>
+                <dt>使用中</dt>
+                <dd>{count} 个模板</dd>
+              </dl>
+              <div className="actions">
+                <Button
+                  size="small"
+                  variant="ghost"
+                  icon={Pencil}
+                  onClick={() => open({ kind: "providers", source: p })}
+                >
+                  编辑
+                </Button>
+                <Button
+                  size="small"
+                  variant="ghost"
+                  icon={Copy}
+                  onClick={() =>
+                    open({ kind: "providers", source: p, copy: true })
+                  }
+                >
+                  复制
+                </Button>
+                {!p.is_default && (
+                  <Button
+                    size="small"
+                    variant="ghost"
+                    icon={Trash2}
+                    disabled={!!count}
+                    onClick={() => open({ kind: "removeProvider", source: p })}
+                  >
+                    删除
+                  </Button>
+                )}
+              </div>
+            </Surface>
+          );
+        })}
+      {page === "skills" &&
+        state.skills.map((s) => {
+          const used = state.profiles.filter((p) => p.skill_ids.includes(s.id));
+          return (
+            <Surface className="entity" key={s.id} padded>
+              {who(s.name, findName(state.tenants, s.tenant_id))}
+              <p className="instructions">{s.description}</p>
+              <div className="tags">
+                <Tag>{s.documents.length} 份资料</Tag>
+                <Tag color={used.length ? "blue" : "default"}>
+                  {used.length} 个模板
+                </Tag>
+              </div>
+              {used.length > 0 && (
+                <small className="truncate">
+                  已绑定 · {used.map((p) => p.name).join("、")}
+                </small>
+              )}
+              <div className="actions">
+                <Button
+                  icon={BookOpen}
+                  size="small"
+                  variant="ghost"
+                  onClick={() =>
+                    open({ kind: "skills", source: s, inspect: true })
+                  }
+                >
+                  查看
+                </Button>
+                <Button
+                  icon={RefreshCw}
+                  size="small"
+                  variant="ghost"
+                  onClick={() => open({ kind: "skills", source: s })}
+                >
+                  更新
+                </Button>
+                <Button
+                  icon={Trash2}
+                  size="small"
+                  variant="ghost"
+                  disabled={!!used.length}
+                  onClick={() => open({ kind: "removeSkill", source: s })}
+                >
+                  卸载
+                </Button>
+              </div>
+            </Surface>
+          );
+        })}
       {page === "profiles" &&
-        state.profiles.map((p) => (
-          <Surface className="entity" padded key={p.id}>
-            {who(p.name, findName(state.tenants, p.tenant_id))}
-            <p className="instructions">{p.instructions}</p>
-            <div className="tags">
-              <Tag color="blue">{p.model}</Tag>
-              <Tag>room-chat</Tag>
-              {p.skill && <Tag>room-guide</Tag>}
-            </div>
-            <div className="actions">
-              <Button
-                icon={Copy}
-                variant="ghost"
-                size="small"
-                onClick={() => open({ kind: "profiles", source: p })}
-              >
-                复制为新模板
-              </Button>
-            </div>
-          </Surface>
-        ))}
+        state.profiles.map((p) => {
+          const tuning = effective(state, p);
+          const count = state.rooms.filter((r) => r.profile_id === p.id).length;
+          return (
+            <Surface className="entity" padded key={p.id}>
+              <div className="spread">
+                {who(p.name, findName(state.tenants, p.tenant_id))}
+                <Tag>{count} 个群</Tag>
+              </div>
+              {p.identity_text && (
+                <p className="instructions">{p.identity_text}</p>
+              )}
+              <p className="instructions habits">{p.instructions}</p>
+              <dl className="details">
+                <dt>模型服务</dt>
+                <dd>
+                  {tuning.name}
+                  {!p.provider_id && " · 跟随默认"}
+                </dd>
+                <dt>模型</dt>
+                <dd>{tuning.model}</dd>
+                <dt>速度与推理</dt>
+                <dd>
+                  {speedNames[tuning.speed]} · {effortNames[tuning.effort]}
+                </dd>
+              </dl>
+              <div className="tags">
+                <Tag>room-chat</Tag>
+                {p.skill && <Tag>room-guide</Tag>}
+                {p.skill_ids.map((id) => (
+                  <Tag color="blue" key={id}>
+                    {findName(state.skills, id)}
+                  </Tag>
+                ))}
+              </div>
+              <div className="actions">
+                <Button
+                  icon={Pencil}
+                  variant="ghost"
+                  size="small"
+                  onClick={() =>
+                    open({ kind: "profiles", source: p, edit: true })
+                  }
+                >
+                  编辑模板
+                </Button>
+                <Button
+                  icon={Copy}
+                  variant="ghost"
+                  size="small"
+                  onClick={() => open({ kind: "profiles", source: p })}
+                >
+                  复制为新模板
+                </Button>
+              </div>
+            </Surface>
+          );
+        })}
     </div>
   );
 }

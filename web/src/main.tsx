@@ -21,6 +21,9 @@ import {
 import { zhCn } from "@lobehub/ui/i18n";
 import {
   Bot,
+  Waypoints,
+  Sparkles,
+  Puzzle,
   Boxes,
   Building2,
   ChevronRight,
@@ -32,6 +35,7 @@ import {
   Sun,
   Moon,
   Monitor,
+  Pencil,
   Plus,
   RefreshCw,
   Server,
@@ -127,6 +131,9 @@ const pageIcons = {
   rooms: MessagesSquare,
   channels: Unplug,
   profiles: Bot,
+  providers: Waypoints,
+  system: Sparkles,
+  skills: Puzzle,
   tenants: Building2,
   nodes: Server,
   audit: HistoryIcon,
@@ -305,7 +312,9 @@ function Workspace({
   }
   const open: Controls["open"] = (action) => {
     if (
-      ["rooms", "channels", "profiles"].includes(action.kind) &&
+      ["rooms", "channels", "profiles", "providers", "skills"].includes(
+        action.kind,
+      ) &&
       !state.tenants.length
     )
       return setDialog({ kind: "tenants" });
@@ -329,13 +338,20 @@ function Workspace({
     {
       key: "work",
       label: "工作区",
-      items: links(["home", "rooms", "channels", "profiles"]),
+      items: links(["home", "rooms", "channels"]),
+    },
+    {
+      key: "agent",
+      label: "Agent 设置",
+      items: links(["profiles", "skills", "providers"]),
     },
     {
       key: "admin",
       label: "管理",
       items: links(
-        state.admin ? ["tenants", "nodes", "audit"] : ["tenants", "audit"],
+        state.admin
+          ? ["tenants", "system", "nodes", "audit"]
+          : ["tenants", "audit"],
       ),
     },
   ];
@@ -365,10 +381,12 @@ function Workspace({
     action = (
       <Button
         variant="primary"
-        icon={Plus}
+        icon={page === "system" && state.system_model ? Pencil : Plus}
         onClick={() => open({ kind: page })}
       >
-        {titles[page]}
+        {page === "system" && state.system_model
+          ? "编辑系统模型"
+          : titles[page]}
       </Button>
     );
   }

@@ -8,7 +8,7 @@ import psycopg
 from aiohttp import web
 from psycopg_pool import PoolTimeout
 
-from . import admin, agent, fleet, inbox
+from . import admin, agent, assistant, fleet, inbox, providers, skills
 from .core import STORE, Config, Store
 
 
@@ -77,7 +77,15 @@ def app(cfg):
     a.router.add_get("/healthz", health)
     a.router.add_get("/", static)
     a.router.add_get(r"/{asset:app\.js|style\.css|mark\.svg|notices\.txt}", static)
-    for routes in (admin.routes, agent.routes, fleet.routes, inbox.routes):
+    for routes in (
+        admin.routes,
+        assistant.routes,
+        agent.routes,
+        fleet.routes,
+        inbox.routes,
+        providers.routes,
+        skills.routes,
+    ):
         a.add_routes(routes)
     return a
 

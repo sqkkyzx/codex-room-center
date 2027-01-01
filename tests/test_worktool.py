@@ -45,6 +45,13 @@ class WorkToolTests(unittest.IsolatedAsyncioTestCase):
             self.calls, [("POST", "/wework/sendRawMessage", {"robotId": ROBOT}, expected)]
         )
 
+    async def test_one_validated_mention(self):
+        self.assertEqual(await self.client.send(GROUP, TEXT, mention="小孟"), COMMAND)
+        self.assertEqual(
+            self.calls[0][3]["list"],
+            [{"type": 203, "titleList": [GROUP], "receivedContent": TEXT, "atList": ["小孟"]}],
+        )
+
     async def test_accepted_with_and_without_id(self):
         for data, expected in [
             (int(COMMAND), COMMAND),

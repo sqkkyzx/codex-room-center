@@ -10,14 +10,35 @@ from pathlib import Path
 VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
 TOOLS = {
     "room_send": (
-        "Send one plain text message to the bound group, or preview it in preview mode.",
-        {"text": {"type": "string", "minLength": 1, "maxLength": 1800}},
+        "Send or preview one message in this group. Optional reply_to is a recent group seq, never a name. quote adds a text excerpt. mention requests an @ for that sender.",
+        {
+            "text": {"type": "string", "minLength": 1, "maxLength": 1800},
+            "reply_to": {"type": "integer", "minimum": 1},
+            "quote": {"type": "boolean"},
+            "mention": {"type": "boolean"},
+        },
         ["text"],
     ),
     "room_history": (
         "Read recent messages from this group.",
         {"limit": {"type": "integer", "minimum": 1, "maximum": 40}},
         [],
+    ),
+    "room_reference": (
+        "Read one listed reference from an active skill. Use the exact skill name and references/ path.",
+        {
+            "skill": {"type": "string", "maxLength": 64},
+            "path": {"type": "string", "maxLength": 300},
+        },
+        ["skill", "path"],
+    ),
+    "room_remember": (
+        "Only when enabled, remember a short exact excerpt of a speaker's own non-sensitive interest or preferred name in this group.",
+        {
+            "seq": {"type": "integer", "minimum": 1},
+            "excerpt": {"type": "string", "minLength": 1, "maxLength": 100},
+        },
+        ["seq", "excerpt"],
     ),
     "room_remind": (
         "Schedule one future follow-up in the same conversation. Replaces the previous reminder.",
@@ -75,7 +96,7 @@ def dispatch(method, params):
                         additionalProperties=False,
                     ),
                     annotations=dict(
-                        readOnlyHint=name == "room_history",
+                        readOnlyHint=name in {"room_history", "room_reference"},
                         destructiveHint=False,
                         idempotentHint=True,
                         openWorldHint=name == "room_send",

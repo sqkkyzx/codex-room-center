@@ -13,14 +13,34 @@ async def start_demo(app):
         if await (await c.execute("SELECT id FROM tenants LIMIT 1")).fetchone():
             raise RuntimeError("The demo requires an empty preview")
         await c.execute(
-            """INSERT INTO tenants(id,name,key_hash,model_secret,created,request_limit)
-               VALUES(%s,'青苔阅读室',%s,%s,%s,125)""",
-            (tenant, digest(issue()), store.seal("demo-only"), stamp - 86400),
+            """INSERT INTO tenants(id,name,key_hash,created,request_limit)
+               VALUES(%s,'青苔阅读室',%s,%s,125)""",
+            (tenant, digest(issue()), stamp - 86400),
         )
         await c.execute(
-            """INSERT INTO profiles VALUES(%s,%s,'群聊助手','gpt-5.4',
-               '解答读书会活动安排。没有可靠信息时保持沉默。','周末活动在一楼阅览室。')""",
+            """INSERT INTO providers(id,tenant_id,name,base_url,secret,model,speed,effort,is_default)
+                VALUES(%s,%s,'OpenAI','https://api.openai.com/v1',%s,'gpt-5.4','auto','medium',true),
+                (%s,%s,'阅读室网关','https://gateway.example.org/v1',%s,'gpt-5.4-mini','fast','low',false)""",
+            (uid(), tenant, store.seal("demo-only"), uid(), tenant, store.seal("demo-only")),
+        )
+        skill_id = uid()
+        await c.execute(
+            """INSERT INTO skills(id,tenant_id,name,description,content)
+                 VALUES(%s,%s,'reading-club','讨论读书会选书和开放话题时使用。',%s)""",
+            (
+                skill_id,
+                tenant,
+                "---\nname: reading-club\ndescription: 讨论读书会选书和开放话题时使用。\n---\n\n先问大家最近读到哪儿了。避免剧透，不替群友表态。",
+            ),
+        )
+        await c.execute(
+            """INSERT INTO profiles(id,tenant_id,name,model,instructions,skill,identity_text)
+               VALUES(%s,%s,'群聊助手','','群里同时聊几件事时，挑最感兴趣的一句接。可以只听不说。',
+               '周末活动在一楼阅览室。','你是喜欢读书和拍照的 AI 群友小满，说话简短，偶尔接梗。')""",
             (profile, tenant),
+        )
+        await c.execute(
+            "INSERT INTO profile_skills VALUES(%s,%s,%s,0)", (tenant, profile, skill_id)
         )
         await c.execute(
             """INSERT INTO channels VALUES(%s,%s,'阅读室小助手','小助手',%s,%s,%s,%s)""",

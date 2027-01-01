@@ -36,16 +36,19 @@ class WorkTool:
             raise WorkToolError("WorkTool did not confirm the request")
         return result.get("data")
 
-    async def send(self, target: str, text: str) -> str | None:
+    async def send(self, target: str, text: str, *, mention: str | None = None) -> str | None:
         """Submit once and return the command ID if supplied by WorkTool."""
         if not all(isinstance(s, str) and s.strip() for s in (target, text)):
             raise WorkToolError("Invalid WorkTool text command")
+        item = {"type": 203, "titleList": [target], "receivedContent": text}
+        if mention:
+            item["atList"] = [mention]
         data = await self._request(
             "POST",
             "/wework/sendRawMessage",
             body={
                 "socketType": 2,
-                "list": [{"type": 203, "titleList": [target], "receivedContent": text}],
+                "list": [item],
             },
         )
         if isinstance(data, dict):
