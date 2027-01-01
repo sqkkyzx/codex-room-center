@@ -1,0 +1,392 @@
+"""Tenant-scoped console API. One-time credentials never appear in listings."""
+
+import re
+
+from aiohttp import web
+
+from .core import STORE, audit, body, digest, flag, issue, now, number, one, rows, string, uid
+from .messages import valid_name
+
+routes = web.RouteTableDef()
+
+
+def tenant_id(principal, data):
+    requested = string(data, "tenant_id", optional=True)
+    if principal and requested and requested != principal:
+        raise web.HTTPForbidden(text="无此租户的权限")
+    return principal or requested or None
+
+
+def admin_only(principal):
+    if principal:
+        raise web.HTTPForbidden(text="需要平台管理员权限")
+
+
+def name(data, key, optional=False):
+    v = string(data, key, 256, optional)
+    if v and not valid_name(v):
+        raise web.HTTPBadRequest(text=f"请检查 {key}")
+    return v
+
+
+async def tenant_exists(conn, tid):
+    if not tid or not await one(conn, "SELECT id FROM tenants WHERE id=%s", (tid,)):
+        raise web.HTTPNotFound(text="租户不存在")
+
+
+@routes.get("/api/state")
+async def state(req):
+    s = req.app[STORE]
+    async with s.db.connection() as c:
+        principal = await s.principal(req, c)
+        tid = tenant_id(principal, req.query)
+        param = (tid, tid)
+        tenants = await rows(
+            c,
+            """SELECT id,name,created,model_secret IS NOT NULL AS model_ready FROM tenants
+            WHERE %s::text IS NULL OR id=%s ORDER BY created,id""",
+            param,
+        )
+        channels = await rows(
+            c,
+            """SELECT id,name,tenant_id,bot_name,last_event FROM channels
+            WHERE %s::text IS NULL OR tenant_id=%s ORDER BY id""",
+            param,
+        )
+        profiles = await rows(
+            c,
+            """SELECT id,name,tenant_id,model,instructions,skill FROM profiles
+            WHERE %s::text IS NULL OR tenant_id=%s ORDER BY id""",
+            param,
+        )
+        rooms = await rows(
+            c,
+            """SELECT r.*,
+           (SELECT count(*) FROM messages m WHERE m.room_id=r.id AND m.seq>r.cursor_seq) AS pending,
+           (SELECT count(*) FROM messages m WHERE m.room_id=r.id AND m.received>=%s) AS received,
+           (SELECT count(*) FROM replies b WHERE b.room_id=r.id AND b.created>=%s
+              AND b.state IN ('succeeded','accepted','preview')) AS replied,
+           (SELECT coalesce(sum(tokens),0)::bigint FROM runs j WHERE j.room_id=r.id AND j.started>=%s) AS tokens
+           FROM rooms r WHERE %s::text IS NULL OR r.tenant_id=%s ORDER BY last_event DESC,r.id""",
+            (now() - 86400,) * 3 + param,
+        )
+        nodes = (
+            await rows(c, "SELECT id,name,seen,capacity,online_count,error FROM nodes ORDER BY id")
+            if not principal
+            else []
+        )
+        log = await rows(
+            c,
+            """SELECT tenant_id,actor,action,subject,created FROM audit
+             WHERE %s::text IS NULL OR tenant_id=%s ORDER BY seq DESC LIMIT 50""",
+            param,
+        )
+    return web.json_response(
+        dict(
+            admin=not principal,
+            live_allowed=s.cfg.live,
+            tenants=tenants,
+            channels=channels,
+            nodes=nodes,
+            rooms=rooms,
+            profiles=profiles,
+            audit=log,
+            server_time=now(),
+        )
+    )
+
+
+@routes.post("/api/tenants")
+async def make_tenant(req):
+    s = req.app[STORE]
+    data = await body(req)
+    async with s.db.connection() as c:
+        admin_only(await s.principal(req, c))
+        tid, key = uid(), issue()
+        model_key = string(data, "model_key", 512, True)
+        await c.execute(
+            "INSERT INTO tenants VALUES(%s,%s,%s,%s,%s)",
+            (tid, name(data, "name"), digest(key), s.seal(model_key) if model_key else None, now()),
+        )
+        pid = uid()
+        await c.execute(
+            "INSERT INTO profiles VALUES(%s,%s,%s,%s,%s,%s)",
+            (pid, tid, "群聊助手", "gpt-5.4", "仅在能帮助到群成员时参与，使用自然简洁的中文。", ""),
+        )
+        await audit(c, tid, "admin", "tenant.created", tid)
+    return web.json_response(dict(id=tid, token=key, profile_id=pid), status=201)
+
+
+@routes.post("/api/nodes")
+async def make_node(req):
+    s = req.app[STORE]
+    data = await body(req)
+    async with s.db.connection() as c:
+        admin_only(await s.principal(req, c))
+        nid, key = uid(), issue()
+        await c.execute(
+            "INSERT INTO nodes(id,name,key_hash,capacity) VALUES(%s,%s,%s,%s)",
+            (nid, name(data, "name"), digest(key), number(data, "capacity", 1, 500, 16)),
+        )
+        await audit(c, None, "admin", "node.created", nid)
+    return web.json_response(dict(id=nid, token=key), status=201)
+
+
+@routes.post("/api/tenants/{id}/model")
+async def set_model(req):
+    s = req.app[STORE]
+    data = await body(req)
+    tid = req.match_info["id"]
+    async with s.db.connection() as c:
+        principal = await s.principal(req, c)
+        if principal and tid != principal:
+            raise web.HTTPForbidden()
+        await tenant_exists(c, tid)
+        key = string(data, "model_key", 512, True)
+        await c.execute(
+            "UPDATE tenants SET model_secret=%s WHERE id=%s", (s.seal(key) if key else None, tid)
+        )
+        await audit(c, tid, "tenant" if principal else "admin", "model.changed", tid)
+    return web.json_response({"id": tid})
+
+
+@routes.post("/api/channels")
+async def make_channel(req):
+    s = req.app[STORE]
+    data = await body(req)
+    async with s.db.connection() as c:
+        principal = await s.principal(req, c)
+        tid = tenant_id(principal, data)
+        await tenant_exists(c, tid)
+        cid, key = uid(), issue()
+        robot = string(data, "robot_id", 512)
+        await c.execute(
+            """INSERT INTO channels(id,tenant_id,name,bot_name,robot_secret,robot_hash,hook_hash)
+                    VALUES(%s,%s,%s,%s,%s,%s,%s)""",
+            (
+                cid,
+                tid,
+                name(data, "name"),
+                name(data, "bot_name"),
+                s.seal(robot),
+                digest(robot),
+                digest(key),
+            ),
+        )
+        await audit(c, tid, "tenant" if principal else "admin", "channel.created", cid)
+    return web.json_response(
+        dict(id=cid, callback=f"{s.cfg.public_url}/hooks/worktool/{key}"), status=201
+    )
+
+
+@routes.post("/api/rotate/{resource}/{id}")
+async def rotate(req):
+    """Reissue lost credentials without showing the original."""
+    s = req.app[STORE]
+    resource = req.match_info["resource"]
+    rid = req.match_info["id"]
+    key = issue()
+    async with s.db.connection() as c:
+        principal = await s.principal(req, c)
+        if resource == "channels":
+            row = await one(
+                c,
+                """UPDATE channels SET hook_hash=%s WHERE id=%s AND
+                (%s::text IS NULL OR tenant_id=%s) RETURNING tenant_id""",
+                (digest(key), rid, principal, principal),
+            )
+            result = dict(callback=f"{s.cfg.public_url}/hooks/worktool/{key}")
+        elif resource in ("tenants", "nodes"):
+            admin_only(principal)
+            sql = (
+                "UPDATE tenants SET key_hash=%s WHERE id=%s RETURNING id AS tenant_id"
+                if resource == "tenants"
+                else "UPDATE nodes SET key_hash=%s WHERE id=%s RETURNING NULL AS tenant_id"
+            )
+            row = await one(c, sql, (digest(key), rid))
+            result = dict(token=key)
+        else:
+            raise web.HTTPNotFound()
+        if not row:
+            raise web.HTTPNotFound()
+        await audit(
+            c, row["tenant_id"], "tenant" if principal else "admin", resource + ".rotated", rid
+        )
+    return web.json_response(result)
+
+
+@routes.post("/api/profiles")
+async def make_profile(req):
+    s = req.app[STORE]
+    data = await body(req)
+    async with s.db.connection() as c:
+        principal = await s.principal(req, c)
+        tid = tenant_id(principal, data)
+        await tenant_exists(c, tid)
+        pid = uid()
+        model = string(data, "model", 80)
+        if not re.fullmatch(r"[a-zA-Z0-9._-]+", model):
+            raise web.HTTPBadRequest(text="模型名称无效")
+        await c.execute(
+            "INSERT INTO profiles VALUES(%s,%s,%s,%s,%s,%s)",
+            (
+                pid,
+                tid,
+                name(data, "name"),
+                model,
+                string(data, "instructions", 8000),
+                string(data, "skill", 16000, True),
+            ),
+        )
+        await audit(c, tid, "tenant" if principal else "admin", "profile.created", pid)
+    return web.json_response(dict(id=pid), status=201)
+
+
+def mode(data, default="adaptive"):
+    value = data.get("mode", default)
+    if value not in ("always", "adaptive"):
+        raise web.HTTPBadRequest(text="请选择常驻或按需运行")
+    return value
+
+
+@routes.post("/api/rooms")
+async def make_room(req):
+    s = req.app[STORE]
+    data = await body(req)
+    async with s.db.connection() as c:
+        principal = await s.principal(req, c)
+        tid = tenant_id(principal, data)
+        await tenant_exists(c, tid)
+        rid = uid()
+        rt = number(data, "room_type", 1, 3, 1)
+        if rt not in (1, 3):
+            raise web.HTTPBadRequest(text="仅支持群聊")
+        group = name(data, "group_name")
+        remark = name(data, "remark", True)
+        node = string(data, "node_id", optional=True) or None
+        if node:
+            admin_only(principal)
+        await c.execute(
+            """INSERT INTO rooms(id,tenant_id,channel_id,profile_id,node_id,room_type,group_name,
+               remark,mode,created) VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+            (
+                rid,
+                tid,
+                string(data, "channel_id"),
+                string(data, "profile_id"),
+                node,
+                rt,
+                group,
+                remark,
+                mode(data),
+                now(),
+            ),
+        )
+        await audit(c, tid, "tenant" if principal else "admin", "room.bound", rid)
+    return web.json_response(dict(id=rid), status=201)
+
+
+async def get_room(c, rid, principal, lock=False):
+    room = await one(
+        c,
+        "SELECT * FROM rooms WHERE id=%s AND (%s::text IS NULL OR tenant_id=%s)"
+        + (" FOR UPDATE" if lock else ""),
+        (rid, principal, principal),
+    )
+    if not room:
+        raise web.HTTPNotFound(text="找不到会话")
+    return room
+
+
+@routes.patch("/api/rooms/{id}")
+async def update_room(req):
+    s = req.app[STORE]
+    data = await body(req)
+    async with s.db.connection() as c:
+        principal = await s.principal(req, c)
+        room = await get_room(c, req.match_info["id"], principal, True)
+        rid = room["id"]
+        if principal and ("live" in data or "node_id" in data):
+            raise web.HTTPForbidden(text="仅平台管理员可更改节点和发信授权")
+        desired = flag(data, "enabled", room["enabled"])
+        live = flag(data, "live", room["live"])
+        if live and not s.cfg.live and desired:
+            raise web.HTTPConflict(text="服务端未启用真实发送")
+        node = string(data, "node_id") if "node_id" in data else room["node_id"]
+        if room["thread_id"] and node != room["node_id"]:
+            raise web.HTTPConflict(text="已有会话需先迁移工作卷，无法直接更换节点")
+        if desired and not node:
+            raise web.HTTPConflict(text="请先分配节点")
+        if desired and not await one(
+            c,
+            "SELECT id FROM tenants WHERE id=%s AND model_secret IS NOT NULL",
+            (room["tenant_id"],),
+        ):
+            raise web.HTTPConflict(text="请先配置租户的模型凭据")
+        pid = string(data, "profile_id") if "profile_id" in data else room["profile_id"]
+        if room["active_run"]:
+            await c.execute(
+                "UPDATE runs SET state='cancelled',finished=%s WHERE id=%s",
+                (now(), room["active_run"]),
+            )
+        await c.execute(
+            """UPDATE replies SET state='cancelled',changed=%s
+              WHERE room_id=%s AND state='queued'""",
+            (now(), rid),
+        )
+        await c.execute(
+            """UPDATE rooms SET enabled=%s,live=%s,node_id=%s,mode=%s,profile_id=%s,
+               active_run=NULL,lease_until=0,fault='',generation=generation+1,agent_seen=0 WHERE id=%s""",
+            (desired, live, node, mode(data, room["mode"]), pid, rid),
+        )
+        await audit(
+            c,
+            room["tenant_id"],
+            "tenant" if principal else "admin",
+            "room.paused" if not desired else ("room.live" if live else "room.preview"),
+            rid,
+        )
+    return web.json_response({"id": rid})
+
+
+@routes.get("/api/rooms/{id}/history")
+async def history(req):
+    s = req.app[STORE]
+    async with s.db.connection() as c:
+        principal = await s.principal(req, c)
+        r = await get_room(c, req.match_info["id"], principal)
+        args = (r["id"],)
+        messages = await rows(
+            c,
+            """SELECT seq,kind,sender,body,mentioned,media_type,received
+                  FROM messages WHERE room_id=%s ORDER BY seq DESC LIMIT 100""",
+            args,
+        )
+        replies = await rows(
+            c,
+            """SELECT id,body,anchor,state,created,changed,run_id FROM replies
+                  WHERE room_id=%s ORDER BY created DESC,id DESC LIMIT 100""",
+            args,
+        )
+        runs = await rows(
+            c, "SELECT * FROM runs WHERE room_id=%s ORDER BY started DESC,id DESC LIMIT 50", args
+        )
+    return web.json_response(dict(messages=messages[::-1], replies=replies[::-1], runs=runs))
+
+
+@routes.post("/api/rooms/{id}/note")
+async def send_note(req):
+    """Private operator instruction, never an automatic message to the group."""
+    s = req.app[STORE]
+    data = await body(req)
+    async with s.db.connection() as c:
+        principal = await s.principal(req, c)
+        r = await get_room(c, req.match_info["id"], principal, True)
+        await c.execute(
+            """INSERT INTO messages(room_id,kind,sender,body,mentioned,received)
+                     VALUES(%s,'note','管理员',%s,false,%s)""",
+            (r["id"], string(data, "text", 4000), now()),
+        )
+        await c.execute("UPDATE rooms SET last_event=%s WHERE id=%s", (now(), r["id"]))
+        await audit(c, r["tenant_id"], "tenant" if principal else "admin", "room.note", r["id"])
+    return web.json_response({"ok": True})
