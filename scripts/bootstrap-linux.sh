@@ -5,7 +5,13 @@ cd "$(dirname "$0")/.."
 test "$(uname -sm)" = "Linux x86_64" || { echo "Requires Linux x86_64" >&2; exit 1; }
 tmp="$(mktemp -d)"
 trap 'rm -rf -- "$tmp"' EXIT
-mkdir -p .local/bin
+mkdir -p .local/bin .local/node
+curl -fsSL --max-time 180 --retry 3 -o "$tmp/node.tar.xz" https://nodejs.org/dist/v24.21.0/node-v24.21.0-linux-x64.tar.xz
+echo 'fd8e59d5a511510f6a298afb548f18c7d2b1be404d8b4a27d94fbe49f56cb2d6  node.tar.xz' | (cd "$tmp" && sha256sum -c -)
+tar -xJf "$tmp/node.tar.xz" -C .local/node --strip-components=1
+ln -sfn ../node/bin/node .local/bin/node
+ln -sfn ../node/bin/npm .local/bin/npm
+.local/bin/node --version
 curl -fsSL --max-time 120 --retry 3 -o "$tmp/uv.whl" https://files.pythonhosted.org/packages/83/35/8a0bfb4065abc017dc72f39591683cc9e264e2653cf808338aac4865c063/uv-0.12.20-py3-none-manylinux_2_17_x86_64.manylinux2014_x86_64.whl
 echo 'd0837cb0ec80f830198e4a0fe86385e2a8ba8846f066acd243a1c15f4d52ca74  uv.whl' | (cd "$tmp" && sha256sum -c -)
 curl -fsSL --max-time 300 --retry 3 -o "$tmp/codex.tgz" https://github.com/openai/codex/releases/download/rust-v0.177.4/codex-x86_64-unknown-linux-musl.tar.gz

@@ -1,0 +1,303 @@
+import {
+  ActionIcon,
+  Alert,
+  Button,
+  Drawer,
+  Empty,
+  Segmented,
+  Table,
+  Tag,
+} from "@lobehub/ui";
+import {
+  Clock3,
+  FileClock,
+  MessageSquareDashed,
+  NotebookPen,
+  Pause,
+  Play,
+  RefreshCw,
+  Settings2,
+  X,
+} from "lucide-react";
+import { useEffect, useState } from "react";
+import {
+  errorText,
+  findName,
+  fmt,
+  time,
+  translate,
+  type Client,
+  type Controls,
+  type History,
+  type Room,
+} from "./domain";
+import { RoomState } from "./pages";
+
+function Messages({ history }: { history: History }) {
+  const items = [
+    ...history.messages.map((m) => ({ ...m, id: "in-" + m.seq, state: "" })),
+    ...history.replies.map((m) => ({
+      id: "out-" + m.id,
+      received: m.created,
+      sender: "Codex",
+      kind: "outbound",
+      body: m.body,
+      state: m.state,
+      mentioned: false,
+    })),
+  ]
+    .reverse()
+    .sort((a, b) => b.received - a.received);
+  if (!items.length)
+    return <Empty icon={MessageSquareDashed} title="暂无消息" />;
+  return (
+    <div className="messages">
+      {items.map((item) => (
+        <article key={item.id} className={"message " + item.kind}>
+          <div className="message-heading">
+            <strong className="truncate">{item.sender}</strong>
+            {item.mentioned && (
+              <Tag color="blue" size="small">
+                @ 我
+              </Tag>
+            )}
+            {item.state && (
+              <Tag
+                size="small"
+                color={
+                  item.state === "succeeded"
+                    ? "success"
+                    : ["unknown", "failed"].includes(item.state)
+                      ? "error"
+                      : "blue"
+                }
+              >
+                {translate(item.state)}
+              </Tag>
+            )}
+            {["note", "reminder"].includes(item.kind) && (
+              <Tag size="small" color="warning">
+                {item.kind === "reminder" ? "定时提醒" : "内部指令"}
+              </Tag>
+            )}
+            <small>{time(item.received, true)}</small>
+          </div>
+          <div className="bubble">{item.body}</div>
+        </article>
+      ))}
+    </div>
+  );
+}
+
+function Runs({ history }: { history: History }) {
+  if (!history.runs.length)
+    return <Empty icon={FileClock} title="尚无执行记录" />;
+  return (
+    <Table
+      rowKey="id"
+      variant="borderless"
+      pagination={false}
+      dataSource={history.runs}
+      mobileView="list"
+      columns={[
+        {
+          key: "started",
+          title: "开始时间",
+          render: (_, r) => time(r.started, true),
+          listSlot: "title",
+        },
+        {
+          key: "state",
+          title: "状态",
+          render: (_, r) => (
+            <Tag
+              color={
+                r.state === "completed"
+                  ? "success"
+                  : r.state === "running"
+                    ? "blue"
+                    : "warning"
+              }
+            >
+              {translate(r.state)}
+            </Tag>
+          ),
+          listSlot: "value",
+        },
+        {
+          key: "tokens",
+          title: "Token",
+          render: (_, r) => fmt(r.tokens) + " tokens",
+          listSlot: "meta",
+        },
+        {
+          key: "duration",
+          title: "耗时",
+          render: (_, r) => (r.finished ? r.finished - r.started + " 秒" : "—"),
+          listSlot: "meta",
+        },
+      ]}
+    />
+  );
+}
+
+type Props = Pick<Controls, "open" | "state"> & {
+  api: Client;
+  room: Room;
+  revision: number;
+  onRefresh: () => void;
+  onClose: () => void;
+};
+export function RoomPanel({
+  room: r,
+  state,
+  open,
+  api,
+  revision,
+  onRefresh,
+  onClose,
+}: Props) {
+  const [history, setHistory] = useState<History>();
+  const [error, setError] = useState("");
+  const [tab, setTab] = useState("messages");
+  useEffect(() => {
+    const controller = new AbortController();
+    setError("");
+    api<History>(
+      "/api/rooms/" + r.id + "/history",
+      "GET",
+      undefined,
+      controller.signal,
+    )
+      .then((h) => {
+        if (!controller.signal.aborted) setHistory(h);
+      })
+      .catch((e) => {
+        if (!controller.signal.aborted) setError(errorText(e));
+      });
+    return () => controller.abort();
+  }, [api, r.id, revision]);
+  const live = state.live_allowed && r.live;
+  return (
+    <Drawer
+      open
+      title={<div className="truncate">{r.group_name}</div>}
+      width="min(580px,100vw)"
+      closable={false}
+      placement="right"
+      onClose={onClose}
+      extra={
+        <div className="toolbar">
+          <ActionIcon
+            icon={RefreshCw}
+            title="刷新详情"
+            aria-label="刷新详情"
+            onClick={onRefresh}
+          />
+          <ActionIcon
+            title="关闭"
+            aria-label="关闭"
+            icon={X}
+            onClick={onClose}
+          />
+        </div>
+      }
+    >
+      <section id="panel" className="room-panel">
+        <div className="tags">
+          <RoomState room={r} state={state} />
+          <Tag color={live ? "warning" : "blue"}>
+            {live ? "实际发送" : "仅预览"}
+          </Tag>
+          <Tag>{r.room_type === 1 ? "外部群" : "内部群"}</Tag>
+        </div>
+        <div className="toolbar-actions">
+          {r.fault || !r.enabled ? (
+            <Button
+              variant="primary"
+              icon={Play}
+              onClick={() => open({ kind: "enable", room: r })}
+            >
+              {r.fault ? "重试" : "启用会话"}
+            </Button>
+          ) : null}
+          {r.enabled && (
+            <Button
+              icon={Pause}
+              onClick={() => open({ kind: "disable", room: r })}
+            >
+              暂停会话
+            </Button>
+          )}
+          <Button
+            icon={Settings2}
+            onClick={() => open({ kind: "config", room: r })}
+          >
+            配置
+          </Button>
+          <Button
+            icon={NotebookPen}
+            onClick={() => open({ kind: "note", room: r })}
+          >
+            追加指令
+          </Button>
+          {state.admin && (state.live_allowed || r.live) && (
+            <Button onClick={() => open({ kind: "live", room: r })}>
+              {r.live ? "切回预览" : "授权实发"}
+            </Button>
+          )}
+        </div>
+        {r.fault && <Alert type="error" title={translate(r.fault)} />}
+        {r.wake_at && (
+          <Alert
+            type="info"
+            icon={Clock3}
+            title={"下次提醒 · " + time(r.wake_at, true)}
+          />
+        )}
+        <dl className="details room-facts">
+          <dt>所属租户</dt>
+          <dd>{findName(state.tenants, r.tenant_id)}</dd>
+          <dt>机器人</dt>
+          <dd>{findName(state.channels, r.channel_id)}</dd>
+          <dt>发送目标</dt>
+          <dd>{r.target}</dd>
+          <dt>Agent 模板</dt>
+          <dd>{findName(state.profiles, r.profile_id)}</dd>
+          {state.admin && (
+            <>
+              <dt>计算节点</dt>
+              <dd>{findName(state.nodes, r.node_id)}</dd>
+            </>
+          )}
+          <dt>运行方式</dt>
+          <dd>{r.mode === "always" ? "常驻" : "按需运行"}</dd>
+          <dt>待处理</dt>
+          <dd>{fmt(r.pending)} 条</dd>
+          <dt>Thread ID</dt>
+          <dd>
+            {r.thread_id ? <code>{r.thread_id}</code> : "首次处理消息时创建"}
+          </dd>
+        </dl>
+        <Segmented
+          block
+          value={tab}
+          onChange={setTab}
+          options={[
+            { label: "最近消息", value: "messages" },
+            { label: "执行记录", value: "runs" },
+          ]}
+        />
+        {error ? (
+          <Alert type="error" title={error} />
+        ) : !history ? (
+          <p role="status">正在加载…</p>
+        ) : tab === "messages" ? (
+          <Messages history={history} />
+        ) : (
+          <Runs history={history} />
+        )}
+      </section>
+    </Drawer>
+  );
+}

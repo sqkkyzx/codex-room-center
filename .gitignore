@@ -15,3 +15,10 @@ dist/
 .DS_Store
 *.env
 *.key
+
+web/node_modules/
+roomcenter/static/app.js
+roomcenter/static/style.css
+roomcenter/static/*.gz
+roomcenter/static/notices.txt
+roomcenter/static/.web-version

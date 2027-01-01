@@ -36,7 +36,11 @@ async def headers(req, response):
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["Referrer-Policy"] = "no-referrer"
     response.headers["Content-Security-Policy"] = (
-        "default-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'none'; form-action 'self'"
+        "default-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'none'; "
+        "form-action 'self'; style-src 'self' "
+        # Static Lobe UI focus ring and Base UI scrollbar styles only.
+        "'sha256-CWlkjyiA5I8OJztoys//mZhtUyRD17cyB1LZIlDcmxU=' "
+        "'sha256-kLmvWqfziFavKtqHqRsb90f006UAK2Dmd0It5Iz2KFA='"
     )
 
 
@@ -72,7 +76,7 @@ def app(cfg):
     a.on_response_prepare.append(headers)
     a.router.add_get("/healthz", health)
     a.router.add_get("/", static)
-    a.router.add_get(r"/{asset:app\.js|style\.css|mark\.svg}", static)
+    a.router.add_get(r"/{asset:app\.js|style\.css|mark\.svg|notices\.txt}", static)
     for routes in (admin.routes, agent.routes, fleet.routes, inbox.routes):
         a.add_routes(routes)
     return a

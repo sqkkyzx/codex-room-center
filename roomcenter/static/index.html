@@ -2,49 +2,16 @@
 <html lang="zh-CN">
   <head>
     <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width,initial-scale=1" />
-    <meta name="color-scheme" content="light" />
+    <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
+    <meta name="color-scheme" content="light dark" />
     <title>Room Center · 群会话管理</title>
     <link rel="icon" href="/mark.svg" />
     <link rel="stylesheet" href="/style.css" />
+    <link rel="license" href="/notices.txt" />
     <script src="/app.js" defer></script>
   </head>
   <body>
-    <main id="landing">
-      <section class="signin">
-        <div class="brand"><img src="/mark.svg" alt="" />Room Center</div>
-        <h1>登录控制台</h1>
-        <p>使用平台管理员或租户密钥访问工作区。</p>
-        <form id="login">
-          <label
-            >访问密钥<input
-              type="password"
-              autocomplete="current-password"
-              name="token"
-              autofocus
-              placeholder="输入访问密钥"
-              required
-          /></label>
-          <button class="primary" type="submit">进入工作区</button>
-          <small id="login-error" role="alert"></small>
-        </form>
-        <div class="note">密钥仅保存在当前页面内存中。刷新后需要重新登录。</div>
-      </section>
-    </main>
-    <div id="shell" hidden>
-      <aside id="rail">
-        <div class="brand"><img src="/mark.svg" alt="" />Room Center</div>
-        <nav id="nav"></nav>
-        <footer id="identity"></footer>
-      </aside>
-      <div id="shade" data-action="menu"></div>
-      <div id="desk">
-        <header id="top"></header>
-        <main id="main"></main>
-      </div>
-    </div>
-    <dialog id="panel"></dialog>
-    <dialog id="modal"></dialog>
-    <div id="toast" role="status" hidden></div>
+    <div id="root"></div>
+    <noscript>请启用 JavaScript 访问 Room Center 控制台。</noscript>
   </body>
 </html>

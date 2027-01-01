@@ -6,7 +6,9 @@
 
 ![控制台截图，使用虚构的阅读室数据](docs/overview.png)
 
-[查看手机尺寸截图](docs/mobile.png)。两张截图均来自浏览器验收测试，使用虚构数据。
+[深色模式](docs/dark.png) · [手机尺寸](docs/mobile.png) · [登录页](docs/login.png)
+
+控制台使用 [Lobe UI](https://ui.lobehub.com/) 6、React 19 和 TypeScript。支持折叠侧栏、移动端抽屉、租户筛选及浅色、深色和跟随系统三种外观。截图来自浏览器验收，数据均为虚构。
 
 ## 一条消息怎样变成一次对话
 
@@ -25,17 +27,29 @@
 
 ## 本机预览
 
-在有 [uv](https://docs.astral.sh/uv/) 的普通用户终端运行。Python 固定为 3.12。
+使用普通用户和 [uv](https://docs.astral.sh/uv/) 运行。Python 固定为 3.12。从源码首次启动或前端源码变化后，会用 Node.js 22+ 和 npm 按锁文件编译前端。使用已带前端产物的交付包时可直接预览。
 
 ```bash
 git clone https://github.com/sqkkyzx/codex-room-center.git
 cd codex-room-center
-uv run --frozen python -m scripts.preview
+uv run --frozen python -m scripts.preview --demo
 ```
 
-打开 [本机控制台](http://127.0.0.1:8080)，输入终端显示的临时管理密钥。可加 `--port 8090` 换端口。预览从空数据库开始，可以创建模拟租户、机器人、节点和群绑定。此命令不启动节点和发信任务，不需要真实凭据。按 Ctrl+C 后清理临时数据库。
+打开 [本机控制台](http://127.0.0.1:8080)，输入终端显示的临时管理密钥。可加 `--port 8090` 换端口。`--demo` 预置阅读室的 7 个群、2 个模拟节点和 24 小时示例数据。节点心跳为启动时的快照，稍后会显示离线。省略 `--demo` 可从空库创建租户、机器人、节点和群绑定。预览不会启动节点或发信任务，无需真实凭据。按 Ctrl+C 后清理临时数据库。
 
 想验证 Codex 实际加载 Skill、调用工具和恢复会话，可按[测试说明](docs/testing.md)运行脚本化模型测试，不需要模型账号或真实微信群。
+
+## 前端开发
+
+前端源码在 [web/src](web/src)，控制台通过同源请求访问 Center。构建产物直接由 Center 提供，生产环境只运行 Python 服务。不使用外部字体或脚本 CDN。
+
+```bash
+npm --prefix web ci --ignore-scripts
+npm --prefix web run check
+npm --prefix web run build
+```
+
+常规开发可直接运行上面的预览命令。每次前端修改后重新启动预览即可重建。直接访问未编译的源码目录无法加载控制台。镜像构建会自动安装锁定依赖并编译。
 
 ## 使用边界
 

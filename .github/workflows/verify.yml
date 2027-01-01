@@ -37,11 +37,12 @@ jobs:
           git ls-files -z '*.py' | xargs -0 .venv/bin/ruff check
           git ls-files -z '*.py' | xargs -0 .venv/bin/ruff format --check
           .venv/bin/python -m pytest -q
-      - name: Build and validate Kiri image archives without a container socket
+      - name: Typecheck and bundle Lobe UI, then build Kiri images without a socket
         run: |
           set -euo pipefail
           cd "$SRC"
           scripts/build-images.sh "${GITHUB_SHA:0:12}"
+          npm --prefix web run check
           crane validate --tarball dist/room-center.tar
           crane validate --tarball dist/room-runtime.tar
           cd dist

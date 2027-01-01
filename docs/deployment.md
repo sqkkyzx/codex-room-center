@@ -6,7 +6,7 @@
 
 按 [Kiri Linux 文档](https://docs.runkiri.com/kiri-runtime/linux/) 准备本机服务。Node 通过 `/run/kiri/docker.sock` 访问 Kiri，连接时校验 `KiriVersion`。接触该套接字的账号应视为主机管理员。不要把套接字交给 Center、群容器或公开 CI 作业。
 
-下面假设受信任的代码已检出到 `/opt/codex-room-center`，仅管理员可修改。依赖 Bash、curl、tar、sha256sum 和系统 python3。构建可在无引擎的 Linux x86_64 构建机上完成。
+下面假设受信任的代码已检出到 `/opt/codex-room-center`，仅管理员可修改。依赖 Bash、curl、tar、xz、sha256sum 和系统 python3。构建可在无引擎的 Linux x86_64 构建机上完成。
 
 ```bash
 cd /opt/codex-room-center
@@ -19,7 +19,9 @@ crane validate --tarball dist/room-center.tar
 crane validate --tarball dist/room-runtime.tar
 ```
 
-引导脚本按 SHA-256 验证 uv、crane 及独立版 Codex CLI，只写项目的 `.local/bin`。镜像基于固定摘要的 Python 基础镜像，依赖使用锁文件及哈希。不推送到镜像仓库。若已取得可信的镜像包，可跳过构建，将两个 tar 和校验文件放入 `dist/`。运行节点只需对应版本的源代码、uv 和 `uv sync --frozen --no-dev` 生成的环境。
+引导脚本按 SHA-256 验证 Node.js 24.21.0、uv、crane 和独立版 Codex CLI，工具安装在项目的 `.local/`。镜像基于固定摘要的 Python 基础镜像，依赖使用锁文件及哈希。构建脚本用 npm 锁文件和 TypeScript 编译 Lobe UI 控制台，向 Center 镜像写入 JS、CSS、gzip 副本和依赖许可声明。Node.js 和 npm 仅用于构建。镜像不会推送到外部仓库。
+
+若已取得可信的镜像包，可跳过构建，将两个 tar 和校验文件放入 `dist/`。运行节点只需对应版本的源代码、uv 和 `uv sync --frozen --no-dev` 生成的环境。
 
 在部署机用有权访问 Kiri 的管理员账号导入。分离部署时仅在 Center 所在主机加载 Center 镜像，在各计算节点加载 Runtime 镜像。
 
@@ -45,7 +47,7 @@ install -d -m 0700 /etc/room-center
 curl -fsS http://127.0.0.1:8080/healthz
 ```
 
-请替换示例域名并使用 HTTPS 根地址。首次启动会建表，数据库就绪后健康检查返回 `{"status":"ok"}`。保管好 [Center 配置](../deploy/center.env.example)。
+请替换示例域名并使用 HTTPS 根地址。首次启动会建表，数据库就绪后健康检查返回 `{"status":"ok"}`。首次登录可使用登录页右上角的外观切换器，刷新页面后需要再次输入密钥。请保管好 [Center 配置](../deploy/center.env.example)。
 
 | 字段 | 含义 |
 | --- | --- |

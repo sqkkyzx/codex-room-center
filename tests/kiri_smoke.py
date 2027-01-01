@@ -133,9 +133,15 @@ async def run(k, host, tag, root):
             assert r.status == 200 and "Room Center" in await r.text()
         async with console.get("/app.js") as r:
             assert r.status == 200 and "roomtable" in await r.text()
+            assert r.headers.get("Content-Encoding") == "gzip"
+        async with console.get("/style.css") as r:
+            assert r.status == 200 and ".lobe-dashboard-" in await r.text()
+            assert r.headers.get("Content-Encoding") == "gzip"
+        async with console.get("/notices.txt") as r:
+            assert r.status == 200 and "@lobehub/ui " in await r.text()
         state = await call(console, "/api/state", admin, "GET")
         assert state["admin"] and not state["rooms"]
-    print("Stock Center entry point + console verified over loopback", flush=True)
+    print("Stock Center + Lobe UI JS, CSS, gzip and notices verified over loopback", flush=True)
     # In the disposable Center only, inject local upstream addresses from this test.
     spec["Cmd"] = [
         "-c",

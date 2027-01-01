@@ -10,6 +10,7 @@ test "$(uname -sm)" = "Linux x86_64"
 command -v crane >/dev/null
 command -v uv >/dev/null
 test "$(codex --version)" = "codex-cli 0.177.4"
+python3 -m scripts.frontend
 out="$PWD/dist"
 mkdir -p "$out"
 tmp="$(mktemp -d)"
@@ -30,7 +31,7 @@ make_image() {
 }
 mkdir -p "$layer/opt/room/roomcenter/static"
 cp roomcenter/*.py roomcenter/schema.sql "$layer/opt/room/roomcenter/"
-cp roomcenter/static/{app.js,index.html,style.css,mark.svg} "$layer/opt/room/roomcenter/static/"
+cp roomcenter/static/{app.js,app.js.gz,index.html,style.css,style.css.gz,mark.svg,notices.txt} "$layer/opt/room/roomcenter/static/"
 make_image center roomcenter
 rm -rf "$layer/opt/room/roomcenter"
 mkdir -p "$layer/opt/room/runtime/.agents/skills/room-chat"
