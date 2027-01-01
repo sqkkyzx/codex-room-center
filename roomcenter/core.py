@@ -126,6 +126,27 @@ class Store:
         async with self.db.connection() as conn:
             await conn.execute("SELECT pg_advisory_xact_lock(42820430)")
             await conn.execute(sql)
+            if not self.cfg.live:
+                # Turning off the master switch is a persistent revocation. A later
+                # restart with the switch on must not release old messages or reminders.
+                stamp = now()
+                revoked = await rows(
+                    conn,
+                    """UPDATE rooms SET live=false, generation=generation+1, active_run=NULL,
+                       lease_until=0, agent_seen=0, wake_at=NULL, wake_note=NULL
+                       WHERE live RETURNING id,tenant_id""",
+                )
+                for room in revoked:
+                    await conn.execute(
+                        """UPDATE runs SET state='cancelled',finished=%s
+                           WHERE room_id=%s AND state='running'""",
+                        (stamp, room["id"]),
+                    )
+                    await audit(conn, room["tenant_id"], "center", "room.preview", room["id"])
+                await conn.execute(
+                    "UPDATE replies SET state='cancelled',changed=%s WHERE state='queued'",
+                    (stamp,),
+                )
         self.client = aiohttp.ClientSession(
             timeout=aiohttp.ClientTimeout(total=12),
             cookie_jar=aiohttp.DummyCookieJar(),

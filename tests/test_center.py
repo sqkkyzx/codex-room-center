@@ -279,3 +279,38 @@ async def test_atomic_model_request_budget(client):
     snapshot = await call(client, "/api/state", f.tenant_key, "GET")
     assert snapshot["tenants"][0]["requests"] == 1
     assert snapshot["rooms"][0]["fault"] == "quota_exceeded"
+
+
+async def test_preview_restart_revokes_old_grants_and_cancels_unsent_work(client):
+    from aiohttp.test_utils import TestClient, TestServer
+
+    from roomcenter.server import app
+
+    f = await setup(client, live=True)
+    key, run = await begin(client, f, "before")
+    await call(client, "/runtime/tools/room_send", key, run_id=run, arguments={"text": "未交付"})
+    await call(
+        client,
+        "/runtime/tools/room_remind",
+        key,
+        run_id=run,
+        arguments={"seconds": 90, "note": "跟进"},
+    )
+    cfg = client.app[STORE].cfg
+    async with TestClient(TestServer(app(replace(cfg, live=False)))) as preview:
+        await call(preview, "/runtime/claim", key, expected=403)
+        await call(preview, f.hook, **dict(EVENT, messageId="during"))
+        await call(preview, f.path, f.admin, "PATCH", live=True, enabled=False, expected=409)
+        history = await call(preview, f.path + "/history", f.admin, "GET")
+        assert history["runs"][0]["state"] == history["replies"][0]["state"] == "cancelled"
+    async with TestClient(TestServer(app(cfg))) as live:
+        state = await call(live, "/api/state", f.admin, "GET")
+        room = state["rooms"][0]
+        assert not room["live"] and room["wake_at"] is None and room["pending"] == 2
+        await call(live, f.path, f.admin, "PATCH", live=True)
+        token = (await call(live, "/node/sync", f.node))["desired"][0]["token"]
+        job = await call(live, "/runtime/claim", token)
+        assert not job["live"] and len(job["messages"]) == 2
+        with patch("roomcenter.inbox.WorkTool.send", new=AsyncMock()) as send:
+            await dispatch(live.app[STORE])
+            send.assert_not_awaited()

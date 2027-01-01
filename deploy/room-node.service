@@ -1,0 +1,26 @@
+[Unit]
+Description=Codex Room Center Kiri node
+Requires=kiri.service
+After=kiri.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/codex-room-center
+EnvironmentFile=/etc/room-center/node.env
+ExecStart=/opt/codex-room-center/.venv/bin/python -m node serve
+Restart=on-failure
+RestartSec=8
+UMask=0077
+StateDirectory=room-node
+StateDirectoryMode=0700
+PrivateTmp=true
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+CapabilityBoundingSet=CAP_CHOWN CAP_FOWNER CAP_DAC_OVERRIDE
+
+[Install]
+WantedBy=multi-user.target

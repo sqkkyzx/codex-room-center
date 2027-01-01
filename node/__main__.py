@@ -3,7 +3,7 @@ import asyncio
 import os
 from pathlib import Path
 
-from .kiri import Kiri, limits
+from .kiri import EngineError, Kiri, limits
 from .manager import serve
 
 
@@ -17,6 +17,11 @@ async def main():
     load.add_argument("archives", nargs="+", type=Path)
     center = sub.add_parser("center")
     center.add_argument("--image", required=True)
+    center.add_argument(
+        "--replace",
+        action="store_true",
+        help="Recreate the labelled Center without touching PostgreSQL",
+    )
     center.add_argument("--port", type=int, default=8080)
     center.add_argument("--network", default="bridge")
     args = parser.parse_args()
@@ -42,7 +47,18 @@ async def main():
                 IDLE_SECONDS=os.getenv("IDLE_SECONDS", "600"),
             )
             spec = center_spec(args.image, values, args.port, args.network)
-            print("Center", await engine.create("room-center", spec))
+            print("Center", await start_center(engine, spec, args.replace))
+
+
+async def start_center(engine, spec, replace=False):
+    existing = next((c for c in await engine.list() if "/room-center" in c.get("Names", [])), None)
+    if existing:
+        if not replace or (existing.get("Labels") or {}).get("io.roomcenter.service") != "center":
+            raise EngineError(
+                "An existing room-center cannot be replaced without the matching label and --replace"
+            )
+        await engine.remove(existing["Id"])
+    return await engine.create("room-center", spec)
 
 
 def center_spec(image, values, port, network):

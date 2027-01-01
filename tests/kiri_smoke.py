@@ -11,7 +11,7 @@ import aiohttp
 from aiohttp import web
 from cryptography.fernet import Fernet
 
-from node.__main__ import center_spec
+from node.__main__ import center_spec, start_center
 from node.kiri import Kiri
 from node.manager import Manager, Policy
 from tests.test_center import call, setup
@@ -44,7 +44,7 @@ async def main():
             await run(k, host, tag, root)
         finally:
             for ctr in await k.list():
-                if any(n.startswith("/rc-check-") for n in ctr["Names"]):
+                if any(n.startswith("/rc-check-") or n == "/room-center" for n in ctr["Names"]):
                     await k.remove(ctr["Id"])
 
 
@@ -57,14 +57,20 @@ async def run(k, host, tag, root):
         hits.append(await req.json())
         i = len(hits)
         item = answer(i)
-        if i == 1:
+        if i in (1, 4, 6):
+            reminder = i == 4
+            args = (
+                {"seconds": 60, "note": "检查报名情况"}
+                if reminder
+                else {"text": "测试回复" if i == 1 else "稍后跟进"}
+            )
             item = {
                 "type": "function_call",
-                "id": "fc_send",
-                "call_id": "call_send",
-                "name": "room_send",
+                "id": f"fc_{i}",
+                "call_id": f"call_{i}",
+                "name": "room_remind" if reminder else "room_send",
                 "namespace": "mcp__room",
-                "arguments": json.dumps({"text": "测试回复"}),
+                "arguments": json.dumps(args),
                 "status": "completed",
             }
         return web.Response(text=sse(i, item), content_type="text/event-stream")
@@ -111,23 +117,42 @@ async def run(k, host, tag, root):
         18878,
         "bridge",
     )
+    # Boot the unmodified production entry point on its default loopback binding first.
+    await start_center(k, spec)
+    async with aiohttp.ClientSession(base_url="http://127.0.0.1:18878") as console:
+
+        async def healthy():
+            try:
+                async with console.get("/healthz") as r:
+                    return r.status == 200
+            except (OSError, aiohttp.ClientConnectionError):
+                return False
+
+        await wait_for(healthy, 30)
+        async with console.get("/") as r:
+            assert r.status == 200 and "Room Center" in await r.text()
+        async with console.get("/app.js") as r:
+            assert r.status == 200 and "roomtable" in await r.text()
+        state = await call(console, "/api/state", admin, "GET")
+        assert state["admin"] and not state["rooms"]
+    print("Stock Center entry point + console verified over loopback", flush=True)
     # In the disposable Center only, inject local upstream addresses from this test.
     spec["Cmd"] = [
         "-c",
         "from dataclasses import replace;from roomcenter.server import app,Config,web;"
-        f"cfg=replace(Config.env(),responses='{local}/responses',worktool='{local}');"
+        f"cfg=replace(Config.env(),responses='{local}/responses',worktool='{local}',idle_seconds=20);"
         "web.run_app(app(cfg),host='0.0.0.0',port=8080,access_log=None)",
     ]
     spec["HostConfig"]["PortBindings"]["8080/tcp"][0]["HostIp"] = host
     del spec["HostConfig"]["RestartPolicy"]
-    await k.create("rc-check-center", spec)
+    await start_center(k, spec, replace=True)
     async with aiohttp.ClientSession(base_url=api, timeout=aiohttp.ClientTimeout(total=10)) as http:
 
         async def ready():
             try:
                 async with http.get("/healthz") as resp:
                     return resp.status == 200
-            except OSError:
+            except (OSError, aiohttp.ClientConnectionError):
                 return False
 
         await wait_for(ready, 25)
@@ -206,6 +231,8 @@ async def run(k, host, tag, root):
             await wait_for(second_ready, 45)
             state = await call(http, "/api/state", other.tenant_key, "GET")
             assert len(state["rooms"]) == 1 and state["rooms"][0]["thread_id"] != original
+            other_thread = state["rooms"][0]["thread_id"]
+            assert other_thread and state["rooms"][0]["wake_at"] and len(hits) == 5
             last = json.dumps(hits[-1]["input"], ensure_ascii=False)
             assert "另一个租户单独提问" in last and "今天开门吗" not in last
             assert len(sent) == 1
@@ -226,6 +253,36 @@ async def run(k, host, tag, root):
             print(
                 "Two tenants, same group and upstream ID, separate threads, networks and data paths. PASS",
                 flush=True,
+            )
+
+            async def asleep():
+                await manager.sync()
+                return not any(
+                    (ctr.get("Labels") or {}).get("io.roomcenter.room") for ctr in await k.list()
+                )
+
+            await wait_for(asleep, 45)
+            print("Idle containers removed. Waiting for the scheduled wake-up.", flush=True)
+
+            async def followed_up():
+                await manager.sync()
+                hist = await call(http, other.path + "/history", other.tenant_key, "GET")
+                if len(hist["runs"]) == 2 and hist["runs"][0]["state"] == "completed":
+                    return hist
+
+            hist = await wait_for(followed_up, 85)
+            assert [m["kind"] for m in hist["messages"]] == ["group", "reminder"]
+            assert hist["messages"][-1]["body"] == "检查报名情况"
+            assert [(r["state"], r["body"]) for r in hist["replies"]] == [("preview", "稍后跟进")]
+            state = await call(http, "/api/state", other.tenant_key, "GET")
+            room = state["rooms"][0]
+            assert room["thread_id"] == other_thread and room["wake_at"] is None
+            assert len(hits) == 7 and len(sent) == 1
+            assert "检查报名情况" in json.dumps(hits[-1]["input"], ensure_ascii=False)
+            await manager.sync()
+            assert {s for s in manager.states if manager.states[s] == "running"} == {other.id}
+            print(
+                "60s reminder -> same thread, one preview, no new inbound event. PASS", flush=True
             )
         finally:
             await call(http, other.path, admin, "PATCH", enabled=False)

@@ -13,3 +13,5 @@ coverage.xml
 *.log
 dist/
 .DS_Store
+*.env
+*.key

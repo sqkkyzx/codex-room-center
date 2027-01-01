@@ -330,7 +330,7 @@ async def update_room(req):
             raise web.HTTPForbidden(text="仅平台管理员可更改节点和发信授权")
         desired = flag(data, "enabled", room["enabled"])
         live = flag(data, "live", room["live"])
-        if live and not s.cfg.live and desired:
+        if live and not s.cfg.live:
             raise web.HTTPConflict(text="服务端未启用真实发送")
         node = string(data, "node_id") if "node_id" in data else room["node_id"]
         if room["thread_id"] and node != room["node_id"]:
@@ -346,7 +346,7 @@ async def update_room(req):
         pid = string(data, "profile_id") if "profile_id" in data else room["profile_id"]
         if pid != room["profile_id"]:
             live = False
-        if live != room["live"] or (desired and not room["enabled"]):
+        if live != room["live"] or (desired and (not room["enabled"] or room["fault"])):
             # The row lock serializes this cutover with both incoming messages and notes.
             await c.execute(
                 """UPDATE rooms SET live_after_seq=coalesce(
