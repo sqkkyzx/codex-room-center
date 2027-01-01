@@ -1,7 +1,7 @@
 [Unit]
-Description=Codex Room Center Kiri node
-Requires=kiri.service
-After=kiri.service network-online.target
+Description=Codex Room Center container node
+# Order after the selected daemon without starting the other one.
+After=kiri.service docker.service network-online.target
 Wants=network-online.target
 
 [Service]

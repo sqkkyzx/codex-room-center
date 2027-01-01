@@ -29,11 +29,13 @@ make_image() {
         --env PATH=/opt/bin:/usr/local/bin:/usr/bin:/bin --env PYTHONUNBUFFERED=1 --user 10001:10001 --entrypoint /usr/local/bin/python --cmd="-m,$module" \
         --tag "localhost/room-$role:$TAG" --output "$out/room-$role.tar"
 }
-mkdir -p "$layer/opt/room/roomcenter/static"
+# The optional Compose node runs the same image with a separate entry point and permissions.
+mkdir -p "$layer/opt/room/roomcenter/static" "$layer/opt/room/node"
+cp node/*.py "$layer/opt/room/node/"
 cp roomcenter/*.py roomcenter/schema.sql "$layer/opt/room/roomcenter/"
 cp roomcenter/static/{app.js,app.js.gz,index.html,style.css,style.css.gz,mark.svg,notices.txt} "$layer/opt/room/roomcenter/static/"
 make_image center roomcenter
-rm -rf "$layer/opt/room/roomcenter"
+rm -rf "$layer/opt/room/roomcenter" "$layer/opt/room/node"
 mkdir -p "$layer/opt/room/runtime/.agents/skills/room-chat"
 cp runtime/*.py "$layer/opt/room/runtime/"
 cp runtime/.agents/skills/room-chat/SKILL.md "$layer/opt/room/runtime/.agents/skills/room-chat/"

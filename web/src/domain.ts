@@ -199,7 +199,7 @@ export const descriptions: Record<Page, string> = {
   providers:
     "每个租户可保存多套 Responses 连接。模板可以跟随默认服务，也可以单独指定。",
   tenants: "管理各租户的访问权限、模型密钥和每日请求上限。",
-  nodes: "查看 Kiri 节点的心跳和容器容量。",
+  nodes: "查看 Docker 和 Kiri 节点的心跳和容器容量。",
   audit: "最近 50 条配置变更与会话授权记录",
 };
 const labels: Record<string, string> = {

@@ -172,7 +172,7 @@ export function Editor({ request: r, state, api, onClose, onSaved }: Props) {
             required
             label="节点名称"
             name="name"
-            placeholder="例如，kiri-east"
+            placeholder="例如，docker-east"
           />
           <Input
             type="number"
@@ -185,7 +185,7 @@ export function Editor({ request: r, state, api, onClose, onSaved }: Props) {
           />
         </>
       );
-      note = "节点密钥只显示一次，请在受信任的 Kiri 主机上配置。";
+      note = "节点密钥只显示一次，请在受信任的 Docker 或 Kiri 主机上配置。";
       break;
     case "channels":
       title = titles.channels;

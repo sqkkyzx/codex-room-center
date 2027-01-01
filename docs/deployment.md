@@ -1,10 +1,21 @@
 # 在已有 Linux 主机上部署
 
-当前验证组合为 Linux x86_64、Kiri Lite 0.3.4、Python 3.12、Codex CLI 0.177.4 和 PostgreSQL 17。Center 和各群运行环境由 Kiri 承载，Node 在受信任的主机上管理它们。每个数据库运行一个 Center。PostgreSQL 使用独立的持久存储。
+单机 Docker 用户可直接按 [Compose 快速部署](docker.md)操作。本页适用于使用外部 PostgreSQL、独立宿主机节点或混合引擎的情况。
+
+已在 Linux x86_64、Docker Engine 29.10.2 和 Kiri Lite 0.3.4 上验证，使用 Python 3.12、Codex CLI 0.177.4 和 PostgreSQL 17。每台主机由管理员指定本地引擎，Node 只管理当前节点的群。每个数据库运行一个 Center。PostgreSQL 使用独立的持久存储。
 
 ## 1. 准备程序和镜像
 
-按 [Kiri Linux 文档](https://docs.runkiri.com/kiri-runtime/linux/) 准备本机服务。Node 通过 `/run/kiri/docker.sock` 访问 Kiri，连接时校验 `KiriVersion`。接触该套接字的账号应视为主机管理员。不要把套接字交给 Center、群容器或公开 CI 作业。
+按 [Docker Engine Linux 安装文档](https://docs.docker.com/engine/install/)或 [Kiri Linux 文档](https://docs.runkiri.com/kiri-runtime/linux/)准备本机服务。使用本机的标准 Linux 引擎和默认 UID 映射。Docker Desktop、rootless 和自定义 UID 映射未验证。
+
+| 引擎 | 环境变量 | 默认路径 | 配置自定义路径 |
+| --- | --- | --- | --- |
+| Docker | `ROOM_ENGINE=docker` | `/var/run/docker.sock` | `DOCKER_SOCKET` |
+| Kiri | `ROOM_ENGINE=kiri` | `/run/kiri/docker.sock` | `KIRI_SOCKET` |
+
+也可在子命令前传 `--engine docker` 和 `--socket /绝对路径`。未指定时保留 Kiri 默认值。引擎不匹配时退出，不会自动切换。Docker 选择双方支持的 API 版本，客户端范围为 1.41 至 1.57。建议使用 28 及以上版本，旧版回环端口存在[同一二层网络可达的限制](https://docs.docker.com/engine/network/port-publishing/)。Node 只连接本地 Unix socket，忽略 Docker CLI context 与 `DOCKER_HOST`。
+
+接触该套接字的账号应视为主机管理员。不要把套接字交给 Center、群容器或公开 CI 作业。
 
 下面假设受信任的代码已检出到 `/opt/codex-room-center`，仅管理员可修改。依赖 Bash、curl、tar、xz、sha256sum 和系统 python3。构建可在无引擎的 Linux x86_64 构建机上完成。
 
@@ -23,9 +34,10 @@ crane validate --tarball dist/room-runtime.tar
 
 若已取得可信的镜像包，可跳过构建，将两个 tar 和校验文件放入 `dist/`。运行节点只需对应版本的源代码、uv 和 `uv sync --frozen --no-dev` 生成的环境。
 
-在部署机用有权访问 Kiri 的管理员账号导入。分离部署时仅在 Center 所在主机加载 Center 镜像，在各计算节点加载 Runtime 镜像。
+在部署机用有权访问所选引擎的管理员账号导入。下例用 Docker，改为 `export ROOM_ENGINE=kiri` 即可使用 Kiri。分离部署时仅在 Center 所在主机加载 Center 镜像，在各计算节点加载 Runtime 镜像。
 
 ```bash
+export ROOM_ENGINE=docker
 .venv/bin/python -m node version
 .venv/bin/python -m node load dist/room-center.tar dist/room-runtime.tar
 ```
@@ -37,7 +49,7 @@ crane validate --tarball dist/room-runtime.tar
 ```bash
 cd /opt/codex-room-center
 install -d -m 0700 /etc/room-center
-.venv/bin/python -m scripts.new_config /etc/room-center/center.env --url https://rooms.example.org
+.venv/bin/python -m scripts.new_config /etc/room-center/center.env --engine "$ROOM_ENGINE" --url https://rooms.example.org
 (
   set -a
   . /etc/room-center/center.env
@@ -60,7 +72,7 @@ curl -fsS http://127.0.0.1:8080/healthz
 | `MODEL_BASE_URLS` | 可选。留空仅允许公网 HTTPS。填入一组以逗号分隔的完整 Base URL 后，系统代填和所有租户只能选择这些服务。[内网网关配置](settings.md#内网网关) |
 | `DEDUP_SECONDS` | 缺少上游消息 ID 时同群短期去重窗口，默认 3 秒，设为 0 可关闭 |
 
-Center 仅向主机 `127.0.0.1:8080` 发布端口。可通过 `--port` 更改端口，或通过 `--network` 指定已有 Kiri 网络。反向代理应保留 Authorization 和请求体，关闭包含完整 URL、身份信息、请求体或响应体的日志。建议按来源限制路由。
+Center 仅向主机 `127.0.0.1:8080` 发布端口。可通过 `--port` 更改端口，或通过 `--network` 指定本机引擎的已有网络。反向代理应保留 Authorization 和请求体，关闭包含完整 URL、身份信息、请求体或响应体的日志。建议按来源限制路由。
 
 | 路径 | 可访问者 |
 | --- | --- |
@@ -73,7 +85,7 @@ Center 仅向主机 `127.0.0.1:8080` 发布端口。可通过 `--port` 更改端
 
 ## 3. 连接节点
 
-用 `ADMIN_TOKEN` 登录。在「计算节点」注册一个节点，按可用内存和 CPU 设置容量。保存只显示一次的节点密钥。复制[节点配置](../deploy/node.env.example)并通过受信任的编辑器填写，已有文件不要覆盖。
+用 `ADMIN_TOKEN` 登录。在「计算节点」注册一个节点，按可用内存和 CPU [设置容量](memory.md)。保存只显示一次的节点密钥。复制[节点配置](../deploy/node.env.example)并通过受信任的编辑器填写，已有文件不要覆盖。
 
 ```bash
 cd /opt/codex-room-center
@@ -81,6 +93,7 @@ install -d -m 0700 /etc/room-center
 test -e /etc/room-center/node.env || install -m 0600 deploy/node.env.example /etc/room-center/node.env
 ```
 
+- 在 `node.env` 中写入 `ROOM_ENGINE=docker` 或 `ROOM_ENGINE=kiri`。确保对应引擎已启动并设置开机启动。使用自定义套接字时填写该引擎对应的路径。
 - `NODE_TOKEN` 填节点密钥。`CENTER_URL` 由主机访问，`RUNTIME_URL` 由群容器访问。两者应指向同一个 Center，可以使用不同内网域名。
 - `RUNTIME_IMAGE` 填已导入的版本标签。镜像、挂载路径、CPU 和内存由本机管理员控制，远程租户不能指定。
 - 默认数据根目录为 `/var/lib/room-node`，每群一个子目录，属主为 UID 10001。若自定义路径，需同步调整 systemd 的可写目录。
@@ -108,6 +121,8 @@ systemctl status room-node.service --no-pager
 WorkTool 按[文本发送接口](https://doc.worktool.ymdyes.cn/api-23520034)提交，按[执行记录](https://doc.worktool.ymdyes.cn/api-43575628)查询。发送目标优先使用备注，缺少备注才用群名。状态 `accepted` 表示命令已受理，`succeeded` 表示查到成功执行记录，均无法证明群成员已读。对于 `unknown` 不自动重发，应先在设备上核实。
 
 ## 5. 停用、恢复与升级
+
+- 如需切换同机引擎，先暂停群会话，在旧引擎上确认相关容器和网络已回收，再停止 Node。保留相同的节点凭据和 `ROOM_DATA`，在新引擎导入镜像，更新 `node.env` 后重启 Node。先在预览中验证原 thread。不要让两个调度进程同时管理同一组数据。迁移 Center 时还需保留原数据库与加密密钥，避免同时运行两个 Center。
 
 - 暂停群会话后继续收件，节点回收容器，保留历史和工作目录。可先切回预览再处理故障。已经交给 WorkTool 的消息无法撤回。若需要彻底停止收集，请同时关闭机器人回调。
 - 遇到请求上限、租约过期或恢复失败，请先核实用量、节点连通和对应目录，再在会话中重试。已有 thread 的群不能直接换节点。丢失工作目录时系统会报告恢复失败，不会悄悄新建空对话。

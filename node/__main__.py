@@ -3,13 +3,19 @@ import asyncio
 import os
 from pathlib import Path
 
-from .kiri import EngineError, Kiri, limits
+from .engine import SOCKETS, Engine, EngineError, limits
 from .manager import serve
 
 
 async def main():
-    parser = argparse.ArgumentParser(description="Codex Room Center • Kiri node")
-    parser.add_argument("--socket", default=os.getenv("KIRI_SOCKET", "/run/kiri/docker.sock"))
+    parser = argparse.ArgumentParser(description="Codex Room Center • Linux container node")
+    parser.add_argument(
+        "--engine",
+        choices=tuple(SOCKETS),
+        default=os.getenv("ROOM_ENGINE", "kiri"),
+        help="local engine (ROOM_ENGINE, default kiri)",
+    )
+    parser.add_argument("--socket", help="override the selected engine's local Unix socket")
     sub = parser.add_subparsers(dest="cmd", required=True)
     sub.add_parser("serve")
     sub.add_parser("version")
@@ -25,11 +31,12 @@ async def main():
     center.add_argument("--port", type=int, default=8080)
     center.add_argument("--network", default="bridge")
     args = parser.parse_args()
+    engine = Engine(args.engine, args.socket)
     if args.cmd == "serve":
-        await serve(args.socket)
+        await serve(engine)
         return
-    async with Kiri(args.socket) as engine:
-        print("Kiri", engine.version)
+    async with engine:
+        print(engine.name, engine.version, "API", engine.api_version)
         if args.cmd == "load":
             for path in args.archives:
                 await engine.load(path)
@@ -79,4 +86,7 @@ def center_spec(image, values, port, network):
 
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    try:
+        asyncio.run(main())
+    except EngineError as exc:
+        raise SystemExit(str(exc)) from None

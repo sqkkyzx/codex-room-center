@@ -250,7 +250,7 @@ export function Dashboard({ state, navigate, open, showRoom }: Controls) {
                     : quick === "channels"
                       ? "接入机器人后，即可配置群消息回调。"
                       : quick === "nodes"
-                        ? "注册 Kiri 节点，为群会话分配运行环境。"
+                        ? "注册 Docker 或 Kiri 节点，为群会话分配运行环境。"
                         : "绑定群，确认收到消息后再启用预览。"}
                 </p>
               </div>

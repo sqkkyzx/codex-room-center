@@ -1,4 +1,4 @@
-"""Poll the trusted Center and reconcile only this node's managed Kiri containers."""
+"""Poll the trusted Center and reconcile only this node's managed containers."""
 
 import asyncio
 import fcntl
@@ -12,7 +12,7 @@ from urllib.parse import urlsplit
 
 import aiohttp
 
-from .kiri import EngineError, Kiri, data_folder, limits
+from .engine import EngineError, data_folder, limits
 
 OWNER = "io.roomcenter.node"
 ROOM = "io.roomcenter.room"
@@ -75,8 +75,8 @@ class Policy:
 
 
 class Manager:
-    def __init__(self, kiri, policy, api, key, http):
-        self.engine = kiri
+    def __init__(self, engine, policy, api, key, http):
+        self.engine = engine
         self.policy = policy
         self.api = api
         self.key = key
@@ -166,7 +166,9 @@ def enter_root():
     return root, lock
 
 
-async def serve(socket):
+async def serve(engine):
+    if not os.getenv("NODE_TOKEN"):
+        raise ValueError("Register a node in Center and configure its NODE_TOKEN")
     root, lock = enter_root()
     api = check_url(os.environ["CENTER_URL"])
     cfg = Policy(
@@ -180,7 +182,7 @@ async def serve(socket):
         raise ValueError("Invalid limits")
     with lock:
         async with (
-            Kiri(socket) as engine,
+            engine,
             aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=12)) as http,
         ):
             manager = Manager(engine, cfg, api, os.environ["NODE_TOKEN"], http)

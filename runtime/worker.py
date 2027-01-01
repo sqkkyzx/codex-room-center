@@ -1,6 +1,7 @@
 import asyncio
 import logging
 import os
+import signal
 from pathlib import Path
 
 import aiohttp
@@ -92,12 +93,34 @@ class Worker:
             await self.codex.close()
 
 
+async def serve_until_stopped(worker):
+    # The worker is PID 1. Explicitly handle the engine's stop signal so the
+    # native app server can flush the thread before the stop timeout expires.
+    loop = asyncio.get_running_loop()
+    task = asyncio.create_task(worker.serve())
+    stopping = False
+
+    def stop():
+        nonlocal stopping
+        if not stopping:
+            stopping = True
+            task.cancel()
+
+    loop.add_signal_handler(signal.SIGTERM, stop)
+    try:
+        await task
+    except asyncio.CancelledError:
+        if not stopping:
+            raise
+    finally:
+        loop.remove_signal_handler(signal.SIGTERM)
+
+
 async def main():
     os.umask(0o077)
     async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=15)) as client:
-        await Worker(
-            client, os.environ["ROOM_API"], os.environ["ROOM_TOKEN"], Path("/data")
-        ).serve()
+        worker = Worker(client, os.environ["ROOM_API"], os.environ["ROOM_TOKEN"], Path("/data"))
+        await serve_until_stopped(worker)
 
 
 if __name__ == "__main__":
