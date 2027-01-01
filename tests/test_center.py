@@ -20,8 +20,10 @@ async def call(api, path, auth=None, method="POST", expected=None, **payload):
     return await r.json()
 
 
-async def setup(api, live=False, mode="adaptive", same="北辰"):
-    admin = api.app[STORE].cfg.admin
+async def setup(
+    api, live=False, mode="adaptive", same="北辰", admin_key=None, public_url="http://localhost"
+):
+    admin = admin_key or api.app[STORE].cfg.admin
     t = await call(api, "/api/tenants", admin, name=same, model_key="test-only-key")
     n = await call(api, "/api/nodes", admin, name="node-" + same, capacity=2)
     ch = await call(
@@ -49,7 +51,7 @@ async def setup(api, live=False, mode="adaptive", same="北辰"):
         node=n["token"],
         id=r["id"],
         path=path,
-        hook=ch["callback"].removeprefix("http://localhost"),
+        hook=ch["callback"].removeprefix(public_url),
     )
 
 

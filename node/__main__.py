@@ -1,0 +1,65 @@
+import argparse
+import asyncio
+import os
+from pathlib import Path
+
+from .kiri import Kiri, limits
+from .manager import serve
+
+
+async def main():
+    parser = argparse.ArgumentParser(description="Codex Room Center • Kiri node")
+    parser.add_argument("--socket", default=os.getenv("KIRI_SOCKET", "/run/kiri/docker.sock"))
+    sub = parser.add_subparsers(dest="cmd", required=True)
+    sub.add_parser("serve")
+    sub.add_parser("version")
+    load = sub.add_parser("load")
+    load.add_argument("archives", nargs="+", type=Path)
+    center = sub.add_parser("center")
+    center.add_argument("--image", required=True)
+    center.add_argument("--port", type=int, default=8080)
+    center.add_argument("--network", default="bridge")
+    args = parser.parse_args()
+    if args.cmd == "serve":
+        await serve(args.socket)
+        return
+    async with Kiri(args.socket) as engine:
+        print("Kiri", engine.version)
+        if args.cmd == "load":
+            for path in args.archives:
+                await engine.load(path)
+                print("Loaded", path.name)
+        elif args.cmd == "center":
+            values = {
+                k: os.environ[k]
+                for k in ("PUBLIC_URL", "DATABASE_URL", "ADMIN_TOKEN", "CENTER_KEY")
+            }
+            values.update(
+                LISTEN="0.0.0.0",
+                PORT="8080",
+                ENABLE_LIVE_SEND=os.getenv("ENABLE_LIVE_SEND", "0"),
+                DEDUP_SECONDS=os.getenv("DEDUP_SECONDS", "3"),
+                IDLE_SECONDS=os.getenv("IDLE_SECONDS", "600"),
+            )
+            spec = center_spec(args.image, values, args.port, args.network)
+            print("Center", await engine.create("room-center", spec))
+
+
+def center_spec(image, values, port, network):
+    return {
+        "Image": image,
+        "User": "10001:10001",
+        "Env": [f"{k}={v}" for k, v in values.items()],
+        "ExposedPorts": {"8080/tcp": {}},
+        "Labels": {"io.roomcenter.service": "center"},
+        "HostConfig": {
+            **limits(768, 1500),
+            "NetworkMode": network,
+            "RestartPolicy": {"Name": "unless-stopped"},
+            "PortBindings": {"8080/tcp": [{"HostIp": "127.0.0.1", "HostPort": str(port)}]},
+        },
+    }
+
+
+if __name__ == "__main__":
+    asyncio.run(main())

@@ -1,0 +1,196 @@
+"""Opt-in Linux integration. Only run on a trusted isolated test network, not public PR CI."""
+
+import asyncio
+import json
+import os
+import re
+import secrets
+from pathlib import Path
+
+import aiohttp
+from aiohttp import web
+from cryptography.fernet import Fernet
+
+from node.__main__ import center_spec
+from node.kiri import Kiri
+from node.manager import Manager, Policy
+from tests.test_center import call, setup
+from tests.test_codex import answer, sse
+from tests.test_messages import EVENT
+
+
+async def wait_for(fn, seconds=40):
+    async with asyncio.timeout(seconds):
+        while True:
+            result = await fn()
+            if result:
+                return result
+            await asyncio.sleep(1)
+
+
+async def main():
+    host = os.environ["KIRI_TEST_HOST"]
+    socket = os.getenv("KIRI_SOCKET", "/run/kiri/docker.sock")
+    tag = os.getenv("IMAGE_TAG", "dev")
+    root = await asyncio.to_thread(Path(os.environ["KIRI_TEST_ROOT"]).resolve)
+    root.mkdir(mode=0o700, exist_ok=False)
+    assert re.fullmatch(r"[0-9.]+", host)
+    async with Kiri(socket) as k:
+        # Never prune an engine with pre-existing workloads.
+        if await k.list():
+            raise ValueError("Use a dedicated, empty Kiri test engine")
+        print("Kiri", k.version, flush=True)
+        try:
+            await run(k, host, tag, root)
+        finally:
+            for ctr in await k.list():
+                if any(n.startswith("/rc-check-") for n in ctr["Names"]):
+                    await k.remove(ctr["Id"])
+
+
+async def run(k, host, tag, root):
+    fake = web.Application()
+    hits = []
+    sent = []
+
+    async def model(req):
+        hits.append(await req.json())
+        i = len(hits)
+        item = answer(i)
+        if i == 1:
+            item = {
+                "type": "function_call",
+                "id": "fc_send",
+                "call_id": "call_send",
+                "name": "room_send",
+                "namespace": "mcp__room",
+                "arguments": json.dumps({"text": "测试回复"}),
+                "status": "completed",
+            }
+        return web.Response(text=sse(i, item), content_type="text/event-stream")
+
+    async def send(req):
+        sent.append(await req.json())
+        return web.json_response({"code": 0, "data": "test-ack"})
+
+    async def receipt(req):
+        return web.json_response({"code": 0, "data": [{"messageId": "test-ack", "rawSuccess": 0}]})
+
+    fake.router.add_post("/responses", model)
+    fake.router.add_post("/wework/sendRawMessage", send)
+    fake.router.add_get("/robot/rawMsg/list", receipt)
+    runner = web.AppRunner(fake, access_log=None)
+    await runner.setup()
+    await web.TCPSite(runner, host, 18877).start()
+    local = f"http://{host}:18877"
+    api = f"http://{host}:18878"
+    admin = secrets.token_urlsafe(32)
+    pwd = secrets.token_urlsafe(24)
+    pg = await k.create(
+        "rc-check-pg",
+        {
+            "Image": os.environ["KIRI_TEST_PG_IMAGE"],
+            "Env": ["POSTGRES_PASSWORD=" + pwd, "POSTGRES_DB=room"],
+            "HostConfig": {"Tmpfs": {"/var/lib/postgresql/data": "rw,size=192m"}},
+        },
+    )
+    pg_info = await k.request("GET", f"/containers/{pg}/json")
+    ip = pg_info["NetworkSettings"]["IPAddress"]
+    print("PG started", bool(ip), flush=True)
+    assert ip
+    spec = center_spec(
+        "localhost/room-center:" + tag,
+        {
+            "LISTEN": "0.0.0.0",
+            "PUBLIC_URL": api,
+            "ADMIN_TOKEN": admin,
+            "CENTER_KEY": Fernet.generate_key().decode(),
+            "DATABASE_URL": f"postgresql://postgres:{pwd}@{ip}:5432/room",
+            "ENABLE_LIVE_SEND": "1",
+        },
+        18878,
+        "bridge",
+    )
+    # In the disposable Center only, inject local upstream addresses from this test.
+    spec["Cmd"] = [
+        "-c",
+        "from dataclasses import replace;from roomcenter.server import app,Config,web;"
+        f"cfg=replace(Config.env(),responses='{local}/responses',worktool='{local}');"
+        "web.run_app(app(cfg),host='0.0.0.0',port=8080,access_log=None)",
+    ]
+    spec["HostConfig"]["PortBindings"]["8080/tcp"][0]["HostIp"] = host
+    del spec["HostConfig"]["RestartPolicy"]
+    await k.create("rc-check-center", spec)
+    async with aiohttp.ClientSession(base_url=api, timeout=aiohttp.ClientTimeout(total=10)) as http:
+
+        async def ready():
+            try:
+                async with http.get("/healthz") as resp:
+                    return resp.status == 200
+            except OSError:
+                return False
+
+        await wait_for(ready, 25)
+        print("Center + PostgreSQL healthy", flush=True)
+        f = await setup(http, live=True, admin_key=admin, public_url=api)
+        policy = Policy(root, "localhost/room-runtime:" + tag, api)
+        manager = Manager(k, policy, api, f.node, http)
+
+        async def sync():
+            await manager.sync()
+            if manager.states.get(f.id) == "failed":
+                raise RuntimeError("Kiri room creation failed")
+            h = await call(http, f.path + "/history", admin, "GET")
+            if h["runs"] and h["runs"][0]["state"] not in ("running", "completed"):
+                raise RuntimeError(h["runs"][0]["state"])
+            return h
+
+        async def delivered():
+            h = await sync()
+            return (
+                h["runs"]
+                and h["runs"][0]["state"] == "completed"
+                and h["replies"]
+                and h["replies"][0]["state"] == "succeeded"
+            )
+
+        async def silence():
+            h = await sync()
+            return len(h["runs"]) == 2 and h["runs"][0]["state"] == "completed"
+
+        async def thread():
+            state = await call(http, "/api/state", admin, "GET")
+            return state["rooms"][0]["thread_id"]
+
+        try:
+            for _ in range(2):
+                await call(http, f.hook, **dict(EVENT, messageId="one"))
+            await wait_for(delivered, 60)
+            original = await thread()
+            assert original and len(sent) == 1
+            assert sent[0]["list"][0]["titleList"] == [EVENT["groupRemark"]]
+            print(
+                "Unmentioned message -> room skill -> MCP -> mock WorkTool, execution confirmed",
+                flush=True,
+            )
+            await call(http, f.path, admin, "PATCH", enabled=False)
+            await manager.sync()
+            assert not any(c["Labels"].get("io.roomcenter.room") == f.id for c in await k.list())
+            await call(http, f.path, admin, "PATCH", enabled=True)
+            await call(http, f.hook, **dict(EVENT, messageId="two", spoken="好的谢谢"))
+            await wait_for(silence, 60)
+            assert original == await thread()
+            assert len(sent) == 1 and len(hits) == 3
+            assert "今天开门吗" in json.dumps(hits[-1]["input"], ensure_ascii=False)
+            print(
+                "Removed and recreated runtime; same thread + history, silent follow-up. PASS",
+                flush=True,
+            )
+        finally:
+            await call(http, f.path, admin, "PATCH", enabled=False)
+            await manager.sync()
+            await runner.cleanup()
+
+
+if __name__ == "__main__":
+    asyncio.run(main())
