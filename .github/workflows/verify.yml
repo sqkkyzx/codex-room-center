@@ -17,6 +17,8 @@ jobs:
           set -euo pipefail
           src="$(mktemp -d "$RUNNER_TEMP/room.XXXXXX")"
           echo "SRC=$src" >> "$GITHUB_ENV"
+          install -d -m 0700 "$src/.local/runtime"
+          echo "XDG_RUNTIME_DIR=$src/.local/runtime" >> "$GITHUB_ENV"
           git -C "$src" init --quiet
           git -C "$src" fetch --no-tags --depth=1 "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" "$GITHUB_SHA"
           git -C "$src" checkout --quiet --detach FETCH_HEAD

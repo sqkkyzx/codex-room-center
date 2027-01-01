@@ -314,3 +314,53 @@ async def test_preview_restart_revokes_old_grants_and_cancels_unsent_work(client
         with patch("roomcenter.inbox.WorkTool.send", new=AsyncMock()) as send:
             await dispatch(live.app[STORE])
             send.assert_not_awaited()
+
+
+async def test_burst_of_unmentioned_messages_preserves_inbox_order_across_turns(client):
+    f = await setup(client)
+    gate = asyncio.Semaphore(12)
+
+    async def post(index):
+        async with gate:
+            await call(client, f.hook, **dict(EVENT, messageId=index, spoken=f"第{index}条"))
+
+    # Repeat every callback. A later retry can arrive after the cursor has moved on.
+    await asyncio.gather(*(post(i) for i in range(120)), *(post(i) for i in range(120)))
+    key = (await call(client, "/node/sync", f.node))["desired"][0]["token"]
+    received = []
+    for batch in range(5):
+        task = await call(client, "/runtime/claim", key)
+        assert task["thread_id"] == ("busy" if batch else None)
+        events = task["messages"]
+        assert len(events) == (21 if batch == 4 else 25)
+        assert not any(m["mentioned"] for m in events)
+        received.extend(events)
+        await call(client, "/runtime/heartbeat", key, run_id=task["run_id"], thread_id="busy")
+        if batch == 0:
+            await post(120)
+        if batch == 1:
+            await post(0)
+        assert "wait" in await call(client, "/runtime/claim", key)
+        await call(client, "/runtime/finish", key, run_id=task["run_id"], outcome="completed")
+    assert [m["seq"] for m in received] == sorted({m["seq"] for m in received})
+    assert {m["body"] for m in received} == {f"第{i}条" for i in range(121)}
+    assert "wait" in await call(client, "/runtime/claim", key)
+    state = await call(client, "/api/state", f.tenant_key, "GET")
+    assert state["rooms"][0]["pending"] == 0 and state["rooms"][0]["received"] == 121
+    assert state["rooms"][0]["replied"] == 0
+
+
+async def test_same_node_respects_capacity_and_does_not_displace_active_thread(client):
+    f = await setup(client, mode="always")
+    async with client.app[STORE].db.connection() as c:
+        await c.execute("UPDATE nodes SET capacity=1")
+    first_key, run = await begin(client, f)
+    other = await setup(client, same="另一间书房", shared_node=f.node_info)
+    await call(client, other.hook, **dict(EVENT, messageId="1"))
+    plan = (await call(client, "/node/sync", f.node))["desired"]
+    assert [room["id"] for room in plan] == [f.id]
+    await call(client, "/runtime/finish", first_key, run_id=run, outcome="completed")
+    plan = (await call(client, "/node/sync", f.node))["desired"]
+    assert [room["id"] for room in plan] == [other.id]
+    task = await call(client, "/runtime/claim", plan[0]["token"])
+    assert len(task["messages"]) == 1 and not task["thread_id"]
