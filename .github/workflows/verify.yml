@@ -32,12 +32,23 @@ jobs:
           chmod +x "$uv_bin"
           echo "$(dirname "$uv_bin")" >> "$GITHUB_PATH"
           "$uv_bin" sync --frozen
+      - name: Prepare isolated Codex CLI
+        run: |
+          set -euo pipefail
+          cd "$SRC"
+          mkdir -p .local/bin
+          curl -fsSL --max-time 300 --retry 3 -o .local/codex.tgz https://github.com/openai/codex/releases/download/rust-v0.177.4/codex-x86_64-unknown-linux-musl.tar.gz
+          echo 'ce7f935d57c42f85e579062da33705e99bd1f88dd174d2abd866db077e63d22c  .local/codex.tgz' | sha256sum -c -
+          tar -xzf .local/codex.tgz -C .local/bin
+          mv .local/bin/codex-x86_64-unknown-linux-musl .local/bin/codex
+          echo "$SRC/.local/bin" >> "$GITHUB_PATH"
+          .local/bin/codex --version
       - name: Check source and run tests
         run: |
           set -euo pipefail
           cd "$SRC"
-          .venv/bin/ruff check .
-          .venv/bin/ruff format --check .
+          git ls-files -z '*.py' | xargs -0 .venv/bin/ruff check
+          git ls-files -z '*.py' | xargs -0 .venv/bin/ruff format --check
           .venv/bin/python -m pytest -q
       - name: Remove this job's checkout
         if: always()
