@@ -1,0 +1,45 @@
+name: Verify
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: room-verify
+  cancel-in-progress: false
+jobs:
+  integration:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner
+    runs-on: [self-hosted, Linux, X64, room-ci]
+    timeout-minutes: 20
+    steps:
+      - name: Fetch the exact public revision without credentials
+        run: |
+          set -euo pipefail
+          src="$(mktemp -d "$RUNNER_TEMP/room.XXXXXX")"
+          echo "SRC=$src" >> "$GITHUB_ENV"
+          git -C "$src" init --quiet
+          git -C "$src" fetch --no-tags --depth=1 "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" "$GITHUB_SHA"
+          git -C "$src" checkout --quiet --detach FETCH_HEAD
+          test "$(git -C "$src" rev-parse HEAD)" = "$GITHUB_SHA"
+      - name: Bootstrap pinned uv
+        run: |
+          set -euo pipefail
+          cd "$SRC"
+          curl -fsSL --max-time 120 --retry 3 -o uv.whl https://files.pythonhosted.org/packages/83/35/8a0bfb4065abc017dc72f39591683cc9e264e2653cf808338aac4865c063/uv-0.12.20-py3-none-manylinux_2_17_x86_64.manylinux2014_x86_64.whl
+          echo 'd0837cb0ec80f830198e4a0fe86385e2a8ba8846f066acd243a1c15f4d52ca74  uv.whl' | sha256sum -c -
+          python3 -m zipfile -e uv.whl uv-bin
+          uv_bin="$(find "$SRC/uv-bin" -name uv -type f | head -1)"
+          chmod +x "$uv_bin"
+          echo "$(dirname "$uv_bin")" >> "$GITHUB_PATH"
+          "$uv_bin" sync --frozen
+      - name: Check source and run tests
+        run: |
+          set -euo pipefail
+          cd "$SRC"
+          .venv/bin/ruff check .
+          .venv/bin/ruff format --check .
+          .venv/bin/python -m pytest -q
+      - name: Remove this job's checkout
+        if: always()
+        run: |
+          if [[ "${SRC:-}" = "$RUNNER_TEMP"/room.?????? ]]; then rm -rf -- "$SRC"; fi
