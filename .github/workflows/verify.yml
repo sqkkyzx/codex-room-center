@@ -50,6 +50,18 @@ jobs:
           git ls-files -z '*.py' | xargs -0 .venv/bin/ruff check
           git ls-files -z '*.py' | xargs -0 .venv/bin/ruff format --check
           .venv/bin/python -m pytest -q
+      - name: Build and validate Kiri image archives without a container socket
+        run: |
+          set -euo pipefail
+          cd "$SRC"
+          curl -fsSL --max-time 180 --retry 3 -o .local/crane.tgz https://github.com/google/go-containerregistry/releases/download/v0.22.1/go-containerregistry_Linux_x86_64.tar.gz
+          echo '0ab7a1d6932a213aed964ce97666c3077fe691c8606413674a8b3e0b9ec4cda0  .local/crane.tgz' | sha256sum -c -
+          tar -xzf .local/crane.tgz -C .local/bin crane
+          scripts/build-images.sh "${GITHUB_SHA:0:12}"
+          crane validate --tarball dist/room-center.tar
+          crane validate --tarball dist/room-runtime.tar
+          cd dist
+          sha256sum -c SHA256SUMS
       - name: Remove this job's checkout
         if: always()
         run: |

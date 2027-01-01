@@ -20,6 +20,7 @@ mkdir -p "$layer/opt/room"
 uv pip install --python 3.12 --only-binary :all: --require-hashes --no-deps --target "$layer/opt/lib" -r "$tmp/requirements.txt"
 make_image() {
     local role="$1" module="$2"
+    chmod -R a+rX,go-w "$layer/opt"
     tar --sort=name --mtime=@0 --numeric-owner --owner=0 --group=0 \
         --exclude=__pycache__ --exclude='*.pyc' -C "$layer" -cf "$tmp/layer.tar" opt
     crane mutate --platform linux/amd64 "$BASE" --append "$tmp/layer.tar" \
@@ -27,10 +28,14 @@ make_image() {
         --env PATH=/opt/bin:/usr/local/bin:/usr/bin:/bin --env PYTHONUNBUFFERED=1 --user 10001:10001 --entrypoint /usr/local/bin/python --cmd="-m,$module" \
         --tag "localhost/room-$role:$TAG" --output "$out/room-$role.tar"
 }
-cp -R roomcenter "$layer/opt/room/"
+mkdir -p "$layer/opt/room/roomcenter/static"
+cp roomcenter/*.py roomcenter/schema.sql "$layer/opt/room/roomcenter/"
+cp roomcenter/static/{app.js,index.html,style.css,mark.svg} "$layer/opt/room/roomcenter/static/"
 make_image center roomcenter
 rm -rf "$layer/opt/room/roomcenter"
-cp -R runtime "$layer/opt/room/"
+mkdir -p "$layer/opt/room/runtime/.agents/skills/room-chat"
+cp runtime/*.py "$layer/opt/room/runtime/"
+cp runtime/.agents/skills/room-chat/SKILL.md "$layer/opt/room/runtime/.agents/skills/room-chat/"
 mkdir -p "$layer/opt/bin"
 install -m 755 "$(command -v codex)" "$layer/opt/bin/codex"
 make_image runtime runtime.worker

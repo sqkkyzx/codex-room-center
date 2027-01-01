@@ -65,3 +65,15 @@ CREATE TABLE IF NOT EXISTS audit(
     seq bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY, tenant_id text, actor text NOT NULL,
     action text NOT NULL, subject text NOT NULL, created bigint NOT NULL
 );
+
+-- A grant never promotes messages that were received in preview or while paused.
+ALTER TABLE rooms ADD COLUMN IF NOT EXISTS live_after_seq bigint NOT NULL DEFAULT 0;
+ALTER TABLE runs ADD COLUMN IF NOT EXISTS live boolean NOT NULL DEFAULT false;
+CREATE INDEX IF NOT EXISTS activity_msg ON messages(received) WHERE kind='group';
+CREATE INDEX IF NOT EXISTS activity_replies ON replies(room_id,created);
+ALTER TABLE tenants ADD COLUMN IF NOT EXISTS request_limit int NOT NULL DEFAULT 0;
+CREATE TABLE IF NOT EXISTS model_usage(
+    tenant_id text NOT NULL REFERENCES tenants(id),
+    utc_day bigint NOT NULL, requests int NOT NULL,
+    PRIMARY KEY(tenant_id,utc_day)
+);

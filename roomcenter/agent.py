@@ -59,7 +59,11 @@ async def claim(req):
         # Never split one message across turns. Keep giant callback batches bounded.
         batch = []
         total = 0
+        live_enabled = s.cfg.live and r["live"]
+        can_send = live_enabled and events[0]["seq"] > r["live_after_seq"]
         for event in events:
+            if live_enabled and (event["seq"] > r["live_after_seq"]) != can_send:
+                break
             size = len(event["body"].encode())
             if batch and size + total > 48000:
                 break
@@ -67,9 +71,9 @@ async def claim(req):
             total += size
         run = uid()
         await c.execute(
-            """INSERT INTO runs(id,room_id,first_seq,last_seq,state,started)
-                  VALUES(%s,%s,%s,%s,'running',%s)""",
-            (run, r["id"], batch[0]["seq"], batch[-1]["seq"], stamp),
+            """INSERT INTO runs(id,room_id,first_seq,last_seq,state,started,live)
+                  VALUES(%s,%s,%s,%s,'running',%s,%s)""",
+            (run, r["id"], batch[0]["seq"], batch[-1]["seq"], stamp, can_send),
         )
         await c.execute(
             "UPDATE rooms SET active_run=%s,lease_until=%s,agent_seen=%s WHERE id=%s",
@@ -84,7 +88,7 @@ async def claim(req):
                 thread_id=r["thread_id"],
                 messages=batch,
                 profile=profile,
-                live=s.cfg.live and r["live"],
+                live=can_send,
                 group=r["group_name"],
             )
         )
@@ -166,10 +170,12 @@ async def tools(req):
             # One outstanding wakeup. Don't allow the model to self-schedule forever.
             first = await one(
                 c,
-                """SELECT kind FROM messages m JOIN runs j ON j.first_seq=m.seq
+                """SELECT kind,j.live FROM messages m JOIN runs j ON j.first_seq=m.seq
                             WHERE j.id=%s""",
                 (r["active_run"],),
             )
+            if r["live"] and not first["live"]:
+                return web.json_response({"error": "历史预览消息不允许安排实发提醒"})
             if first["kind"] == "reminder":
                 return web.json_response({"error": "提醒不能递归设置"})
             wake = now() + number(args, "seconds", 60, 86400)
@@ -181,7 +187,7 @@ async def tools(req):
         text = string(args, "text", 1800)
         if not r["thread_id"] or len(text.encode()) > 3600 or "@所有人" in text:
             raise web.HTTPBadRequest(text="会话未就绪或文本超出范围")
-        run = await one(c, "SELECT first_seq FROM runs WHERE id=%s", (r["active_run"],))
+        run = await one(c, "SELECT first_seq,live FROM runs WHERE id=%s", (r["active_run"],))
         prior = await one(
             c,
             "SELECT id,state FROM replies WHERE room_id=%s AND anchor=%s",
@@ -189,7 +195,7 @@ async def tools(req):
         )
         if prior:
             return web.json_response({**prior, "duplicate": True})
-        state = "queued" if s.cfg.live and r["live"] else "preview"
+        state = "queued" if s.cfg.live and r["live"] and run["live"] else "preview"
         rid = uid()
         await c.execute(
             """INSERT INTO replies(id,room_id,run_id,anchor,body,state,created,changed,generation)
@@ -214,30 +220,50 @@ async def responses(req):
     """Forward a Codex Responses stream without giving the container a tenant's API key."""
     s = req.app[STORE]
     data = await body(req)
+    # Never proxy arbitrary URLs, headers, stored responses or tools hosted elsewhere.
+    if data.get("stream") is not True or any(
+        k in data for k in ("conversation", "previous_response_id", "background")
+    ):
+        raise web.HTTPBadRequest()
+    if not isinstance(data.get("tools", []), list) or any(
+        not isinstance(t, dict)
+        or t.get("type") in ("mcp", "computer_use_preview", "computer", "code_interpreter")
+        for t in data.get("tools", [])
+    ):
+        raise web.HTTPBadRequest()
     async with s.db.connection() as c:
         r = await s.room(req, c)
         if not r["active_run"] or r["lease_until"] < now():
             raise web.HTTPConflict(text="当前没有活跃任务")
         cfg = await one(
             c,
-            """SELECT p.model,t.model_secret FROM profiles p
+            """SELECT p.model,t.model_secret,t.request_limit FROM profiles p
                 JOIN tenants t ON p.tenant_id=t.id WHERE p.id=%s""",
             (r["profile_id"],),
         )
         if not cfg["model_secret"] or data.get("model") != cfg["model"]:
             raise web.HTTPForbidden()
         key = s.unseal(cfg["model_secret"])
-    # Never proxy arbitrary URLs, headers, stored responses or tools hosted elsewhere.
-    if data.get("stream") is not True or any(
-        k in data for k in ("conversation", "previous_response_id", "background")
-    ):
-        raise web.HTTPBadRequest()
-    if any(
-        not isinstance(t, dict)
-        or t.get("type") in ("mcp", "computer_use_preview", "computer", "code_interpreter")
-        for t in data.get("tools", [])
-    ):
-        raise web.HTTPBadRequest()
+        # Count forwarded requests atomically across all rooms of this tenant.
+        cap = cfg["request_limit"]
+        counter = await one(
+            c,
+            """INSERT INTO model_usage(tenant_id,utc_day,requests) VALUES(%s,%s,1)
+            ON CONFLICT (tenant_id,utc_day) DO UPDATE SET requests=model_usage.requests+1
+            WHERE %s=0 OR model_usage.requests<%s RETURNING requests""",
+            (r["tenant_id"], now() // 86400, cap, cap),
+        )
+        if counter is None:
+            await c.execute(
+                "UPDATE runs SET state='quota_exceeded',finished=%s WHERE id=%s",
+                (now(), r["active_run"]),
+            )
+            await c.execute(
+                """UPDATE rooms SET fault='quota_exceeded',lease_until=0,active_run=NULL,
+               generation=generation+1 WHERE id=%s""",
+                (r["id"],),
+            )
+            return web.json_response({"error": "tenant daily request limit reached"}, status=429)
     data["store"] = False
     try:
         async with s.client.post(

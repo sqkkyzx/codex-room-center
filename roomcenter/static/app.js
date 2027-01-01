@@ -52,6 +52,7 @@ const titles = {
   nodes: "注册节点",
 };
 const labels = {
+  quota_exceeded: "已达请求上限",
   completed: "已完成",
   running: "处理中",
   cancelled: "已取消",
@@ -74,6 +75,7 @@ const actionNames = {
   "room.preview": "启用预览",
   "room.paused": "暂停会话",
   "room.note": "追加指令",
+  "tenant.limit": "调整请求上限",
   "model.changed": "更新模型凭据",
   "profile.created": "创建模板",
   "node.created": "注册节点",
@@ -381,7 +383,14 @@ function listPage() {
           obj.model_ready ? "ok" : "warn",
         );
         text = `<p class="desc">${data.channels.filter((x) => x.tenant_id === obj.id).length} 台机器人　·　${data.rooms.filter((x) => x.tenant_id === obj.id).length} 个会话</p>`;
+        text +=
+          '<p class="smallprint">今日模型请求　' +
+          fmt(obj.requests) +
+          " / " +
+          (obj.request_limit ? fmt(obj.request_limit) : "不限") +
+          "　UTC</p>";
         actions = btn("model", "模型密钥", obj.id, "link");
+        if (data.admin) actions += btn("quota", "请求上限", obj.id, "link");
         if (data.admin)
           actions += btn("rotate", "轮换访问密钥", obj.id, "link");
       } else if (page === "nodes") {
@@ -632,7 +641,7 @@ function settings(id) {
       node +
       modes(r.mode) +
       note(
-        "保存后会重建运行环境，保留原会话和工作目录。正在处理的轮次将中止。",
+        "保存后会重建运行环境，保留原会话和工作目录。正在处理的轮次将中止。更换模板后需要重新授权实发。",
       ),
     (d) => api("/api/rooms/" + id, "PATCH", d),
   );
@@ -771,6 +780,25 @@ document.addEventListener("click", async (e) => {
         true,
       );
     }
+    if (action === "quota")
+      promptForm(
+        "租户请求上限",
+        input(
+          "每个 UTC 日的模型请求次数",
+          "request_limit",
+          "",
+          "number",
+          true,
+          item("tenants", id).request_limit,
+        ) +
+          note(
+            "0 表示不限。一次对话可能包含多次模型请求。达到上限时会暂停处理，解除后在会话内重试。",
+          ),
+        (d) =>
+          api("/api/tenants/" + id + "/limit", "POST", {
+            request_limit: Number(d.request_limit),
+          }),
+      );
     if (action === "model")
       promptForm(
         "配置模型凭据",
@@ -800,7 +828,7 @@ document.addEventListener("click", async (e) => {
         title,
         note(
           enable
-            ? `将处理待收件 ${r.pending} 条。${r.live && data.live_allowed ? "已授权向真实群聊发言。" : "当前仅生成预览。"}`
+            ? `将处理待收件 ${r.pending} 条。${r.live && data.live_allowed ? "此前积压的消息仅预览，新消息允许实际发送。" : "当前仅生成预览。"}`
             : "将停用容器并保留群会话。已交给 WorkTool 的指令无法撤回。新消息继续进入收件箱。",
         ),
         () => api("/api/rooms/" + id, "PATCH", { enabled: enable }),
@@ -814,7 +842,7 @@ document.addEventListener("click", async (e) => {
       const html = r.live
         ? note("已提交到 WorkTool 的消息无法撤回。")
         : note(
-            "请核对群名和备注，确保机器人搜索不会命中同名对象。待处理的消息也可能引发真实回复。",
+            "请核对群名和备注，确保机器人搜索不会命中同名对象。只有授权并启用后收到的新消息允许实发。",
           ) + input("输入发送目标 " + esc(r.target) + " 确认", "target");
       promptForm(
         label,

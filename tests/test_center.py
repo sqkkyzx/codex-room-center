@@ -21,11 +21,17 @@ async def call(api, path, auth=None, method="POST", expected=None, **payload):
 
 
 async def setup(
-    api, live=False, mode="adaptive", same="北辰", admin_key=None, public_url="http://localhost"
+    api,
+    live=False,
+    mode="adaptive",
+    same="北辰",
+    admin_key=None,
+    public_url="http://localhost",
+    shared_node=None,
 ):
     admin = admin_key or api.app[STORE].cfg.admin
     t = await call(api, "/api/tenants", admin, name=same, model_key="test-only-key")
-    n = await call(api, "/api/nodes", admin, name="node-" + same, capacity=2)
+    n = shared_node or await call(api, "/api/nodes", admin, name="node-" + same, capacity=2)
     ch = await call(
         api, "/api/channels", t["token"], name="学校", bot_name="助手", robot_id="mock-" + same
     )
@@ -49,6 +55,7 @@ async def setup(
         channel=ch,
         tenant_key=t["token"],
         node=n["token"],
+        node_info=n,
         id=r["id"],
         path=path,
         hook=ch["callback"].removeprefix(public_url),
@@ -204,3 +211,71 @@ async def test_reminder_and_global_interlock(client):
         client, "/runtime/tools/room_remind", key, run_id=job["run_id"], arguments=args
     )
     await call(client, "/runtime/claim", issue(), expected=403)
+
+
+async def test_live_cutover_cannot_promote_the_preview_backlog(client):
+    f = await setup(client, False)
+    await call(client, f.hook, **dict(EVENT, messageId="preview"))
+    await call(client, f.path, f.admin, "PATCH", live=True)
+    await call(client, f.hook, **dict(EVENT, messageId="fresh", spoken="新消息"))
+    key = (await call(client, "/node/sync", f.node))["desired"][0]["token"]
+    for expected in (False, True):
+        job = await call(client, "/runtime/claim", key)
+        assert job["live"] is expected and len(job["messages"]) == 1
+        run = job["run_id"]
+        await call(client, "/runtime/heartbeat", key, run_id=run, thread_id="stable")
+        result = await call(
+            client, "/runtime/tools/room_send", key, run_id=run, arguments={"text": "收到"}
+        )
+        assert result["state"] == ("queued" if expected else "preview")
+        await call(client, "/runtime/finish", key, run_id=run, outcome="completed")
+    await call(client, f.path, f.tenant_key, "PATCH", enabled=False)
+    log = await call(client, f.path + "/history", f.tenant_key, "GET")
+    assert [r["state"] for r in log["replies"]] == ["preview", "cancelled"]
+
+
+async def test_tenant_template_change_revokes_real_send(client):
+    f = await setup(client, True)
+    p = await call(
+        client, "/api/profiles", f.tenant_key, name="new", model="gpt-5.4", instructions="test"
+    )
+    await call(client, f.path, f.tenant_key, "PATCH", profile_id=p["id"])
+    s = await call(client, "/api/state", f.tenant_key, "GET")
+    assert not s["rooms"][0]["live"]
+
+
+async def test_atomic_model_request_budget(client):
+    from aiohttp import web
+    from aiohttp.test_utils import TestServer
+
+    f = await setup(client)
+    key, run = await begin(client, f)
+    hits = []
+
+    async def mock(req):
+        hits.append(True)
+        return web.Response(text="data: {}\n\n", content_type="text/event-stream")
+
+    server = web.Application()
+    server.router.add_post("/v1/responses", mock)
+    url = "/api/tenants/" + f.tenant["id"] + "/limit"
+    await call(client, url, f.tenant_key, expected=403, request_limit=0)
+    await call(client, url, f.admin, request_limit=1)
+    async with TestServer(server) as mock_api:
+        store = client.app[STORE]
+        store.cfg = replace(store.cfg, responses=str(mock_api.make_url("/v1/responses")))
+
+        async def request():
+            response = await client.post(
+                "/runtime/v1/responses",
+                headers={"Authorization": "Bearer " + key},
+                json={"model": "gpt-5.4", "stream": True},
+            )
+            await response.read()
+            return response.status
+
+        assert sorted(await asyncio.gather(request(), request())) == [200, 429]
+        assert len(hits) == 1
+    snapshot = await call(client, "/api/state", f.tenant_key, "GET")
+    assert snapshot["tenants"][0]["requests"] == 1
+    assert snapshot["rooms"][0]["fault"] == "quota_exceeded"

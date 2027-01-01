@@ -133,6 +133,14 @@ async def run(k, host, tag, root):
         await wait_for(ready, 25)
         print("Center + PostgreSQL healthy", flush=True)
         f = await setup(http, live=True, admin_key=admin, public_url=api)
+        other = await setup(
+            http,
+            live=False,
+            admin_key=admin,
+            public_url=api,
+            same="北极星",
+            shared_node=f.node_info,
+        )
         policy = Policy(root, "localhost/room-runtime:" + tag, api)
         manager = Manager(k, policy, api, f.node, http)
 
@@ -160,7 +168,7 @@ async def run(k, host, tag, root):
 
         async def thread():
             state = await call(http, "/api/state", admin, "GET")
-            return state["rooms"][0]["thread_id"]
+            return next(room["thread_id"] for room in state["rooms"] if room["id"] == f.id)
 
         try:
             for _ in range(2):
@@ -186,7 +194,41 @@ async def run(k, host, tag, root):
                 "Removed and recreated runtime; same thread + history, silent follow-up. PASS",
                 flush=True,
             )
+
+            async def second_ready():
+                await manager.sync()
+                h = await call(http, other.path + "/history", other.tenant_key, "GET")
+                return h["runs"] and h["runs"][0]["state"] == "completed"
+
+            await call(
+                http, other.hook, **dict(EVENT, messageId="one", spoken="另一个租户单独提问")
+            )
+            await wait_for(second_ready, 45)
+            state = await call(http, "/api/state", other.tenant_key, "GET")
+            assert len(state["rooms"]) == 1 and state["rooms"][0]["thread_id"] != original
+            last = json.dumps(hits[-1]["input"], ensure_ascii=False)
+            assert "另一个租户单独提问" in last and "今天开门吗" not in last
+            assert len(sent) == 1
+            active = [
+                c for c in await k.list() if (c.get("Labels") or {}).get("io.roomcenter.room")
+            ]
+            assert len(active) == 2 and all(c["State"] == "running" for c in active)
+            details = [await k.request("GET", f"/containers/{ctr['Id']}/json") for ctr in active]
+            assert len({c["HostConfig"]["NetworkMode"] for c in details}) == 2
+            assert len({c["HostConfig"]["Binds"][0] for c in details}) == 2
+            for info in details:
+                policy = info["HostConfig"]
+                assert policy["Memory"] == 640 * 1024 * 1024 and policy["PidsLimit"] == 192
+                assert policy["ReadonlyRootfs"] and "ALL" in policy["CapDrop"]
+                assert (
+                    ".sock" not in str(policy["Binds"]) and info["Config"]["User"] == "10001:10001"
+                )
+            print(
+                "Two tenants, same group and upstream ID, separate threads, networks and data paths. PASS",
+                flush=True,
+            )
         finally:
+            await call(http, other.path, admin, "PATCH", enabled=False)
             await call(http, f.path, admin, "PATCH", enabled=False)
             await manager.sync()
             await runner.cleanup()

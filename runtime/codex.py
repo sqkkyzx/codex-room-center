@@ -221,13 +221,19 @@ class Codex:
             started = await self.rpc("turn/start", {"threadId": self.thread, "input": prompt})
             turn = started["turn"]["id"]
             self.usage = 0
+            seen_total = None
             while True:
                 msg = await self.read()
                 p = msg.get("params", {})
                 if p.get("threadId") != self.thread:
                     continue
                 if msg.get("method") == "thread/tokenUsage/updated" and p.get("turnId") == turn:
-                    self.usage = p["tokenUsage"]["last"]["totalTokens"]
+                    # A turn may make several model requests when it calls tools.
+                    usage = p["tokenUsage"]
+                    cumulative = usage["total"]["totalTokens"]
+                    if cumulative != seen_total:
+                        self.usage += usage["last"]["totalTokens"]
+                        seen_total = cumulative
                 if msg.get("method") == "turn/completed" and p["turn"]["id"] == turn:
                     if p["turn"]["status"] != "completed":
                         raise CodexError("turn failed")

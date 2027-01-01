@@ -43,9 +43,11 @@ async def state(req):
         param = (tid, tid)
         tenants = await rows(
             c,
-            """SELECT id,name,created,model_secret IS NOT NULL AS model_ready FROM tenants
-            WHERE %s::text IS NULL OR id=%s ORDER BY created,id""",
-            param,
+            """SELECT t.id,t.name,t.created,t.model_secret IS NOT NULL AS model_ready,
+              t.request_limit,coalesce(u.requests,0) AS requests FROM tenants t LEFT JOIN model_usage u
+              ON u.tenant_id=t.id AND u.utc_day=%s
+            WHERE %s::text IS NULL OR t.id=%s ORDER BY created,id""",
+            (now() // 86400, *param),
         )
         channels = await rows(
             c,
@@ -342,6 +344,16 @@ async def update_room(req):
         ):
             raise web.HTTPConflict(text="请先配置租户的模型凭据")
         pid = string(data, "profile_id") if "profile_id" in data else room["profile_id"]
+        if pid != room["profile_id"]:
+            live = False
+        if live != room["live"] or (desired and not room["enabled"]):
+            # The row lock serializes this cutover with both incoming messages and notes.
+            await c.execute(
+                """UPDATE rooms SET live_after_seq=coalesce(
+                (SELECT max(seq) FROM messages WHERE room_id=%s),0),wake_at=NULL,wake_note=NULL
+                WHERE id=%s""",
+                (rid, rid),
+            )
         if room["active_run"]:
             await c.execute(
                 "UPDATE runs SET state='cancelled',finished=%s WHERE id=%s",
@@ -408,3 +420,17 @@ async def send_note(req):
         await c.execute("UPDATE rooms SET last_event=%s WHERE id=%s", (now(), r["id"]))
         await audit(c, r["tenant_id"], "tenant" if principal else "admin", "room.note", r["id"])
     return web.json_response({"ok": True})
+
+
+@routes.post("/api/tenants/{id}/limit")
+async def set_limit(req):
+    s = req.app[STORE]
+    data = await body(req)
+    tid = req.match_info["id"]
+    async with s.db.connection() as c:
+        admin_only(await s.principal(req, c))
+        await tenant_exists(c, tid)
+        cap = number(data, "request_limit", 0, 10000000, -1)
+        await c.execute("UPDATE tenants SET request_limit=%s WHERE id=%s", (cap, tid))
+        await audit(c, tid, "admin", "tenant.limit", tid)
+    return web.json_response({"id": tid})
