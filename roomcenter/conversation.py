@@ -17,7 +17,7 @@ async def context(c, room, batch):
         c,
         """SELECT sender,note AS excerpt FROM preferences WHERE room_id=%s
              AND changed>%s AND sender=ANY(%s) ORDER BY changed DESC""",
-        (room["id"], now() - TTL, [m["sender"] for m in batch if m["kind"] == "group"]),
+        (room["id"], now() - TTL, [m["sender"] for m in batch if m["kind"] in ("group", "direct")]),
     )
 
 
@@ -26,7 +26,7 @@ async def source(c, room, seq):
         c,
         """SELECT seq,sender,body,media_type FROM (
         SELECT m.seq,m.sender,m.body,m.media_type FROM messages m JOIN runs j ON j.room_id=m.room_id
-        WHERE m.room_id=%s AND j.id=%s AND m.seq<=j.last_seq AND m.kind='group'
+        WHERE m.room_id=%s AND j.id=%s AND m.seq<=j.last_seq AND m.kind IN ('group','direct')
         ORDER BY m.seq DESC LIMIT 40) visible WHERE seq=%s""",
         (room["id"], room["active_run"], seq),
     )
@@ -34,11 +34,11 @@ async def source(c, room, seq):
 
 async def remember(c, room, args):
     if not room["remember"]:
-        return {"error": "本群未开启偏好记忆"}
+        return {"error": "本会话未开启偏好记忆"}
     seq = number(args, "seq", 1, 2**63 - 1)
     item = await source(c, room, seq)
     if not item:
-        return {"error": "找不到近期的本群发言"}
+        return {"error": "找不到本会话中的近期发言"}
     note = string(args, "excerpt", 100)
     if (
         item["media_type"] != 1
@@ -89,12 +89,14 @@ def safe_mention(sender):
 async def outgoing(c, room, args):
     text = string(args, "text", 1800)
     mention, quote = flag(args, "mention"), flag(args, "quote")
+    if mention and room.get("room_type") == 2:
+        raise web.HTTPBadRequest(text="微信私聊不支持 @")
     seq = number(args, "reply_to", 1, 2**63 - 1) if "reply_to" in args else None
     target = None
     if seq or mention or quote:
         item = await source(c, room, seq) if seq else None
         if not item:
-            raise web.HTTPBadRequest(text="只能接续本群最近 40 条已读群消息")
+            raise web.HTTPBadRequest(text="只能接续本会话最近 40 条已读消息")
         if mention:
             if not safe_mention(item["sender"]):
                 raise web.HTTPBadRequest(text="无法可靠地 @ 此昵称")

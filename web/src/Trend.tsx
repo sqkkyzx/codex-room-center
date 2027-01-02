@@ -32,7 +32,7 @@ export function Trend({ state }: { state: Snapshot }) {
       className="trend-card"
       extra={
         <div className="legend">
-          <span>群消息</span>
+          <span>收件</span>
           <span>回复含预览</span>
         </div>
       }
@@ -147,7 +147,7 @@ export function Trend({ state }: { state: Snapshot }) {
                 {when(indicator - 1)} – {when(indicator)}
               </small>
               <div>
-                群消息 <b>{fmt(point.inbound)}</b>
+                收件 <b>{fmt(point.inbound)}</b>
               </div>
               <div>
                 回复 <b>{fmt(point.outbound)}</b>

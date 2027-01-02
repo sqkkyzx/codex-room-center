@@ -310,6 +310,10 @@ function Workspace({
     setPage(next);
     document.querySelector("main")?.scrollTo({ top: 0 });
   }
+  const hasPrivate = state.channels.some((c) => c.kind === "ilink");
+  const hasWorkTool = state.channels.some((c) => c.kind === "worktool");
+  const pageName = (key: Page) =>
+    key === "rooms" && hasPrivate ? "会话管理" : pages[key];
   const open: Controls["open"] = (action) => {
     if (
       ["rooms", "channels", "profiles", "providers", "skills"].includes(
@@ -318,7 +322,7 @@ function Workspace({
       !state.tenants.length
     )
       return setDialog({ kind: "tenants" });
-    if (action.kind === "rooms" && !state.channels.length)
+    if (action.kind === "rooms" && !hasWorkTool)
       return setDialog({ kind: "channels" });
     setDialog(action);
   };
@@ -331,7 +335,7 @@ function Workspace({
   const links = (items: Page[]) =>
     items.map((key) => ({
       href: "/" + key,
-      label: pages[key],
+      label: pageName(key),
       icon: pageIcons[key],
     }));
   const groups = [
@@ -363,19 +367,22 @@ function Workspace({
         <Button icon={Unplug} onClick={() => open({ kind: "channels" })}>
           接入机器人
         </Button>
-        <Button
-          icon={Plus}
-          variant="primary"
-          disabled={!state.channels.length}
-          onClick={() => open({ kind: "rooms" })}
-        >
-          绑定会话
-        </Button>
+        {(hasWorkTool || !hasPrivate) && (
+          <Button
+            icon={Plus}
+            variant="primary"
+            disabled={!hasWorkTool}
+            onClick={() => open({ kind: "rooms" })}
+          >
+            绑定会话
+          </Button>
+        )}
       </div>
     );
   } else if (
     page !== "home" &&
     page !== "audit" &&
+    !(page === "rooms" && hasPrivate && !hasWorkTool) &&
     (page !== "tenants" || state.admin)
   ) {
     action = (
@@ -452,7 +459,11 @@ function Workspace({
               shape="round"
               color={state.live_allowed ? "warning" : "success"}
             >
-              {state.live_allowed ? "按群实发" : "全局预览"}
+              {state.live_allowed
+                ? hasPrivate
+                  ? "按会话实发"
+                  : "按群实发"
+                : "全局预览"}
             </Tag>
             <small className="updated">更新于 {clock(state.server_time)}</small>
             <ActionIcon
@@ -468,7 +479,7 @@ function Workspace({
       >
         <div id="main" key={scope + "-" + page}>
           <PageHeader
-            title={pages[page]}
+            title={pageName(page)}
             description={descriptions[page]}
             action={action}
           />
@@ -498,6 +509,7 @@ function Workspace({
           state={state}
           onClose={() => setDialog(null)}
           onSaved={() => void refresh(scope, true)}
+          onOpenRoom={setRoomId}
         />
       )}
     </>

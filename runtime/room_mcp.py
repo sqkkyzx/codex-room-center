@@ -10,7 +10,7 @@ from pathlib import Path
 VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
 TOOLS = {
     "room_send": (
-        "Send or preview one message in this group. Optional reply_to is a recent group seq, never a name. quote adds a text excerpt. mention requests an @ for that sender.",
+        "Send or preview one reply in this conversation. Optional reply_to is a recent inbound seq, never a name. quote adds a text excerpt. mention is only for group chats.",
         {
             "text": {"type": "string", "minLength": 1, "maxLength": 1800},
             "reply_to": {"type": "integer", "minimum": 1},
@@ -20,7 +20,7 @@ TOOLS = {
         ["text"],
     ),
     "room_history": (
-        "Read recent messages from this group.",
+        "Read recent messages from this conversation.",
         {"limit": {"type": "integer", "minimum": 1, "maximum": 40}},
         [],
     ),
@@ -33,7 +33,7 @@ TOOLS = {
         ["skill", "path"],
     ),
     "room_remember": (
-        "Only when enabled, remember a short exact excerpt of a speaker's own non-sensitive interest or preferred name in this group.",
+        "Only when enabled, remember a short exact excerpt of a speaker's own non-sensitive interest or preferred name in this conversation.",
         {
             "seq": {"type": "integer", "minimum": 1},
             "excerpt": {"type": "string", "minLength": 1, "maxLength": 100},

@@ -28,9 +28,11 @@ import {
   FileClock,
   Inbox,
   KeyRound,
+  Link2Off,
   MessagesSquare,
   Plug,
   Plus,
+  QrCode,
   RotateCw,
   Send,
   Server,
@@ -44,6 +46,8 @@ import {
   effortNames,
   selectedProvider,
   findName,
+  connectionLabel,
+  needsScan,
   fmt,
   since,
   status,
@@ -129,7 +133,9 @@ function RoomList({
       <div className="grow">
         <strong className="truncate">{room.group_name}</strong>
         <small className="truncate">
-          {findName(state.channels, room.channel_id)}
+          {room.room_type === 2
+            ? "微信私聊 · iLink"
+            : findName(state.channels, room.channel_id)}
         </small>
       </div>
     </div>
@@ -146,7 +152,7 @@ function RoomList({
     />
   );
   const columns: TableColumnType<Room>[] = [
-    { title: "群名称", key: "name", width: "25%", render: (_, r) => name(r) },
+    { title: "会话名称", key: "name", width: "25%", render: (_, r) => name(r) },
     {
       title: "租户",
       key: "tenant",
@@ -243,14 +249,14 @@ export function Dashboard({ state, navigate, open, showRoom }: Controls) {
                 <Plug size={20} />
               </span>
               <div className="grow">
-                <strong>接入第一个群会话</strong>
+                <strong>接入第一个会话</strong>
                 <p>
                   {quick === "tenants"
-                    ? "先创建租户，再接入 WorkTool 机器人。"
+                    ? "先创建租户，再接入群聊或微信私聊。"
                     : quick === "channels"
-                      ? "接入机器人后，即可配置群消息回调。"
+                      ? "选择 WorkTool 接收群消息，或用本人微信扫码接入私聊。"
                       : quick === "nodes"
-                        ? "注册 Docker 或 Kiri 节点，为群会话分配运行环境。"
+                        ? "注册 Docker 或 Kiri 节点，为会话分配运行环境。"
                         : "绑定群，确认收到消息后再启用预览。"}
                 </p>
               </div>
@@ -272,7 +278,7 @@ export function Dashboard({ state, navigate, open, showRoom }: Controls) {
         variant="split"
         items={[
           {
-            label: "群会话",
+            label: "会话总数",
             mark: MessagesSquare,
             value: fmt(state.rooms.length),
             hint: online + " 在线 · " + fmt(sum("pending")) + " 待处理",
@@ -380,6 +386,7 @@ export function Directory({
         [
           r.group_name,
           r.remark,
+          r.room_type === 2 ? "微信私聊 iLink" : "WorkTool",
           findName(state.channels, r.channel_id),
           findName(state.tenants, r.tenant_id),
         ]
@@ -393,7 +400,11 @@ export function Directory({
           <div className="room-filter">
             <SearchBar
               aria-label="搜索会话"
-              placeholder="搜索群名、备注或机器人"
+              placeholder={
+                state.channels.some((c) => c.kind === "ilink")
+                  ? "搜索会话、备注或机器人"
+                  : "搜索群名、备注或机器人"
+              }
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               allowClear
@@ -525,7 +536,7 @@ export function Directory({
             />
           )}
         </Surface>
-        <Surface title="写几个词，生成群友设定" padded>
+        <Surface title="写几个词，生成身份设定" padded>
           <div className="fields">
             <p>在「身份设定」或「行为说明」里直接写几个关键词。</p>
             <p className="settings-meta">
@@ -536,7 +547,7 @@ export function Directory({
               代填」同时完善两栏，或只优化其中一栏。生成结果可以撤销，保存后才会生效。
             </p>
             <small>
-              只发送正在编辑的两栏文字或本群补充设定，不读取聊天记录。每次点击可能产生模型费用。
+              只发送正在编辑的两栏文字或会话补充设定，不读取聊天记录。每次点击可能产生模型费用。
             </small>
             {!state.model_listing && (
               <small>
@@ -665,35 +676,110 @@ export function Directory({
           </Surface>
         ))}
       {page === "channels" &&
-        state.channels.map((c) => (
-          <Surface className="entity" padded key={c.id}>
-            <div className="spread">
-              {who(c.name, findName(state.tenants, c.tenant_id))}
-              <Tag>WorkTool</Tag>
-            </div>
-            <dl className="details">
-              <dt>机器人昵称</dt>
-              <dd>{c.bot_name}</dd>
-              <dt>绑定会话</dt>
-              <dd>
-                {state.rooms.filter((r) => r.channel_id === c.id).length} 个
-              </dd>
-              <dt>最近收件</dt>
-              <dd>{since(c.last_event, state.server_time)}</dd>
-            </dl>
-            <div className="actions">
-              <Button
-                icon={Plus}
-                variant="ghost"
-                size="small"
-                onClick={() => open({ kind: "rooms", channel: c })}
-              >
-                绑定会话
-              </Button>
-              {buttons("重置回调地址", c.id, "channels", c.name)}
-            </div>
-          </Surface>
-        ))}
+        state.channels.map((c) => {
+          const room =
+            c.kind === "ilink" &&
+            state.rooms.find(
+              (r) => r.id === c.room_id && r.channel_id === c.id,
+            );
+          return c.kind === "ilink" ? (
+            <Surface className="entity" padded key={c.id}>
+              <div className="spread">
+                {who(c.name, findName(state.tenants, c.tenant_id))}
+                <Tag color="success">微信 iLink</Tag>
+              </div>
+              <dl className="details">
+                <dt>私聊机器人</dt>
+                <dd>{c.bot_name}</dd>
+                <dt>连接状态</dt>
+                <dd>
+                  <Badge
+                    status={
+                      c.status === "online"
+                        ? "success"
+                        : needsScan(c)
+                          ? "warning"
+                          : "processing"
+                    }
+                    text={connectionLabel[c.status]}
+                  />
+                </dd>
+                <dt>最近同步</dt>
+                <dd>{since(c.last_sync, state.server_time)}</dd>
+                <dt>最近收件</dt>
+                <dd>{since(c.last_event, state.server_time)}</dd>
+              </dl>
+              {(c.error || needsScan(c)) && (
+                <p className="subject">
+                  {c.error || "使用原微信重新扫码即可恢复连接。"}
+                </p>
+              )}
+              <div className="actions">
+                {room && (
+                  <Button
+                    icon={MessagesSquare}
+                    variant="ghost"
+                    size="small"
+                    onClick={() => showRoom(room)}
+                  >
+                    查看私聊
+                  </Button>
+                )}
+                {needsScan(c) ? (
+                  <Button
+                    icon={QrCode}
+                    variant="ghost"
+                    size="small"
+                    disabled={!state.ilink_allowed}
+                    onClick={() => open({ kind: "reconnect", channel: c })}
+                  >
+                    重新扫码
+                  </Button>
+                ) : (
+                  <Button
+                    icon={Link2Off}
+                    variant="ghost"
+                    size="small"
+                    disabled={!state.ilink_allowed}
+                    onClick={() => open({ kind: "disconnect", channel: c })}
+                  >
+                    断开连接
+                  </Button>
+                )}
+              </div>
+            </Surface>
+          ) : (
+            <Surface className="entity" padded key={c.id}>
+              <div className="spread">
+                {who(c.name, findName(state.tenants, c.tenant_id))}
+                <Tag>WorkTool</Tag>
+              </div>
+              <dl className="details">
+                <dt>机器人昵称</dt>
+                <dd>{c.bot_name}</dd>
+                <dt>消息范围</dt>
+                <dd>已绑定的内部群和外部群</dd>
+                <dt>绑定会话</dt>
+                <dd>
+                  {state.rooms.filter((r) => r.channel_id === c.id).length} 个
+                </dd>
+                <dt>最近收件</dt>
+                <dd>{since(c.last_event, state.server_time)}</dd>
+              </dl>
+              <div className="actions">
+                <Button
+                  icon={Plus}
+                  variant="ghost"
+                  size="small"
+                  onClick={() => open({ kind: "rooms", channel: c })}
+                >
+                  绑定会话
+                </Button>
+                {buttons("重置回调地址", c.id, "channels", c.name)}
+              </div>
+            </Surface>
+          );
+        })}
       {page === "providers" &&
         state.providers.map((p) => {
           const count = state.profiles.filter(
@@ -835,7 +921,7 @@ export function Directory({
             <Surface className="entity" padded key={p.id}>
               <div className="spread">
                 {who(p.name, findName(state.tenants, p.tenant_id))}
-                <Tag>{count} 个群</Tag>
+                <Tag>{count} 个会话</Tag>
               </div>
               {p.identity_text && (
                 <p className="instructions">{p.identity_text}</p>

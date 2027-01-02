@@ -132,3 +132,34 @@ CREATE TABLE IF NOT EXISTS system_model(
     enabled boolean NOT NULL, tenant_access boolean NOT NULL, request_limit integer NOT NULL,
     utc_day bigint NOT NULL DEFAULT 0, requests integer NOT NULL DEFAULT 0
 );
+
+-- Existing channels are WorkTool groups. Only a confirmed iLink binding creates a
+-- private room. Its display name is never used as the protocol recipient.
+ALTER TABLE channels ADD COLUMN IF NOT EXISTS kind text NOT NULL DEFAULT 'worktool'
+    CHECK (kind IN ('worktool','ilink'));
+DO $$ BEGIN
+    IF NOT EXISTS (SELECT FROM pg_constraint WHERE conrelid='rooms'::regclass
+                   AND conname='rooms_supported_types') THEN
+        ALTER TABLE rooms DROP CONSTRAINT IF EXISTS rooms_room_type_check;
+        ALTER TABLE rooms ADD CONSTRAINT rooms_supported_types CHECK (room_type IN (1,2,3));
+    END IF;
+END $$;
+CREATE UNIQUE INDEX IF NOT EXISTS one_private_room ON rooms(channel_id) WHERE room_type=2;
+CREATE TABLE IF NOT EXISTS ilink_accounts(
+    channel_id text PRIMARY KEY REFERENCES channels(id),
+    owner_hash text UNIQUE NOT NULL,
+    credentials text, cursor_secret text, revision bigint NOT NULL DEFAULT 1,
+    status text NOT NULL DEFAULT 'connecting'
+        CHECK (status IN ('connecting','online','retrying','expired','disconnected')),
+    last_sync bigint NOT NULL DEFAULT 0, live_from_ms bigint NOT NULL DEFAULT 0,
+    error text NOT NULL DEFAULT '', send_error text NOT NULL DEFAULT '',
+    CHECK ((credentials IS NULL) = (status IN ('expired','disconnected')))
+);
+-- Only the context of a live inbound message is eligible for a reply. Never
+-- include these short-lived, encrypted tokens in history, prompts or snapshots.
+CREATE TABLE IF NOT EXISTS ilink_contexts(
+    seq bigint PRIMARY KEY REFERENCES messages(seq) ON DELETE CASCADE,
+    secret text NOT NULL, expires bigint NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ilink_context_expiry ON ilink_contexts(expires);
+CREATE INDEX IF NOT EXISTS activity_direct ON messages(received) WHERE kind='direct';

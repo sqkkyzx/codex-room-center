@@ -96,6 +96,7 @@ class Config:
     model_base_urls: tuple[str, ...] = ()
     allow_console_models: bool = True
     allow_room_models: bool = True
+    allow_ilink: bool = True
 
     @classmethod
     def env(cls):

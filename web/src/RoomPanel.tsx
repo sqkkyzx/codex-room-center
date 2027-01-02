@@ -26,6 +26,8 @@ import {
   speedNames,
   effortNames,
   findName,
+  connectionLabel,
+  needsScan,
   fmt,
   time,
   translate,
@@ -36,7 +38,7 @@ import {
 } from "./domain";
 import { RoomState } from "./pages";
 
-function Messages({ history }: { history: History }) {
+function Messages({ history, direct }: { history: History; direct: boolean }) {
   const items = [
     ...history.messages.map((m) => ({ ...m, id: "in-" + m.seq, state: "" })),
     ...history.replies.map((m) => ({
@@ -89,7 +91,9 @@ function Messages({ history }: { history: History }) {
                       : "blue"
                 }
               >
-                {translate(item.state)}
+                {direct && item.state === "accepted"
+                  ? "接口已受理"
+                  : translate(item.state)}
               </Tag>
             )}
             {["note", "reminder"].includes(item.kind) && (
@@ -195,6 +199,9 @@ export function RoomPanel({
     return () => controller.abort();
   }, [api, r.id, revision]);
   const live = state.live_allowed && r.live;
+  const direct = r.room_type === 2;
+  const channel = state.channels.find((c) => c.id === r.channel_id);
+  const offline = direct && (!channel || needsScan(channel));
   const profile = state.profiles.find((p) => p.id === r.profile_id);
   const tuning = profile && effective(state, profile);
   return (
@@ -228,13 +235,16 @@ export function RoomPanel({
           <Tag color={live ? "warning" : "blue"}>
             {live ? "实际发送" : "仅预览"}
           </Tag>
-          <Tag>{r.room_type === 1 ? "外部群" : "内部群"}</Tag>
+          <Tag>
+            {direct ? "微信私聊" : r.room_type === 1 ? "外部群" : "内部群"}
+          </Tag>
         </div>
         <div className="toolbar-actions">
           {r.fault || !r.enabled ? (
             <Button
               variant="primary"
               icon={Play}
+              disabled={offline}
               onClick={() => open({ kind: "enable", room: r })}
             >
               {r.fault ? "重试" : "启用会话"}
@@ -261,11 +271,26 @@ export function RoomPanel({
             追加指令
           </Button>
           {state.admin && (state.live_allowed || r.live) && (
-            <Button onClick={() => open({ kind: "live", room: r })}>
+            <Button
+              disabled={offline && !r.live}
+              onClick={() => open({ kind: "live", room: r })}
+            >
               {r.live ? "切回预览" : "授权实发"}
             </Button>
           )}
         </div>
+        {direct &&
+          (offline ? (
+            <Alert
+              type="warning"
+              title="微信连接不可用，请在「机器人接入」中重新扫码。"
+            />
+          ) : (
+            <small>
+              平台只允许回复本人最近 30
+              分钟发来的有效私聊消息。接口受理不代表消息已送达，提醒和内部指令不能单独触发实发。
+            </small>
+          ))}
         {r.fault && <Alert type="error" title={translate(r.fault)} />}
         {r.wake_at && (
           <Alert
@@ -278,7 +303,17 @@ export function RoomPanel({
           <dt>所属租户</dt>
           <dd>{findName(state.tenants, r.tenant_id)}</dd>
           <dt>机器人</dt>
-          <dd>{findName(state.channels, r.channel_id)}</dd>
+          <dd>
+            {direct
+              ? channel?.bot_name
+              : findName(state.channels, r.channel_id)}
+          </dd>
+          {direct && channel && (
+            <>
+              <dt>微信 iLink</dt>
+              <dd>{connectionLabel[channel.status]}</dd>
+            </>
+          )}
           <dt>发送目标</dt>
           <dd>{r.target}</dd>
           <dt>Agent 模板</dt>
@@ -303,7 +338,7 @@ export function RoomPanel({
           )}
           {r.identity_text && (
             <>
-              <dt>本群设定</dt>
+              <dt>{direct ? "私聊设定" : "本群设定"}</dt>
               <dd>{r.identity_text}</dd>
             </>
           )}
@@ -333,7 +368,9 @@ export function RoomPanel({
         ) : tab === "preferences" && r.remember ? (
           <div className="fields">
             <small>
-              只按当前群的昵称关联，同名成员可能混淆。摘录保留 30 天。
+              {direct
+                ? "摘录仅用于此私聊，保留 30 天。"
+                : "只按当前群的昵称关联，同名成员可能混淆。摘录保留 30 天。"}
             </small>
             {history.preferences.length === 0 && <Empty title="暂无偏好" />}
             {history.preferences.map((m) => (
@@ -355,7 +392,7 @@ export function RoomPanel({
             ))}
           </div>
         ) : tab !== "runs" ? (
-          <Messages history={history} />
+          <Messages history={history} direct={direct} />
         ) : (
           <Runs history={history} />
         )}

@@ -417,7 +417,7 @@ export function ProfileFields({
           </small>
         )}
         <small>
-          一个模板可以给多个群使用。在会话配置里还能为单个群补充身份。
+          一个模板可以给多个会话使用。在会话配置里还能单独补充身份。
         </small>
       </section>
       <section className="fields" hidden={tab !== "model"}>
@@ -513,32 +513,38 @@ export function RoomFields({
 }) {
   const [note, setNote] = useState(room?.identity_text ?? "");
   const [remember, setRemember] = useState(room?.remember ?? false);
+  const direct = room?.room_type === 2;
   return (
     <>
       <TextArea
-        label="本群补充设定（选填）"
+        label={direct ? "私聊补充设定（选填）" : "本群补充设定（选填）"}
         name="identity_text"
         value={note}
         onChange={(e) => setNote(e.target.value)}
         rows={3}
         maxLength={4000}
-        placeholder="例如，在本群叫阿南，大家聊到摄影时可以主动接话。"
+        placeholder={
+          direct
+            ? "例如，叫我小满，谈到摄影时多举实例。"
+            : "例如，在本群叫阿南，大家聊到摄影时可以主动接话。"
+        }
       />
       <DraftBar
         api={api}
         state={state}
         onBusy={onBusy}
         values={{ room_identity: note }}
+        direct={direct}
         onApply={(v) => setNote(v.room_identity ?? "")}
       />
       <div className="memory-field">
         <Checkbox checked={remember} onChange={setRemember}>
-          记住本群成员的称呼和兴趣
+          {direct ? "记住我的称呼和兴趣" : "记住本群成员的称呼和兴趣"}
         </Checkbox>
         <input type="hidden" name="remember" value={String(remember)} />
         <small>
-          仅按本群昵称匹配，可能重名。原文摘录保留 30
-          天。关闭会删除偏好，不影响历史消息。
+          {direct ? "只在此私聊中使用。" : "仅按本群昵称匹配，可能重名。"}
+          原文摘录保留 30 天。关闭会删除偏好，不影响历史消息。
         </small>
       </div>
     </>

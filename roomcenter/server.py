@@ -8,7 +8,7 @@ import psycopg
 from aiohttp import web
 from psycopg_pool import PoolTimeout
 
-from . import admin, agent, assistant, fleet, inbox, providers, skills
+from . import admin, agent, assistant, fleet, ilink_login, inbox, providers, skills
 from .core import STORE, Config, Store
 
 
@@ -73,6 +73,7 @@ def app(cfg):
     a = web.Application(middlewares=[handle], client_max_size=10 * 1024 * 1024)
     a[STORE] = Store(cfg)
     a.cleanup_ctx.append(lifecycle)
+    a.cleanup_ctx.append(ilink_login.lifecycle)
     a.on_response_prepare.append(headers)
     a.router.add_get("/healthz", health)
     a.router.add_get("/", static)
@@ -82,6 +83,7 @@ def app(cfg):
         assistant.routes,
         agent.routes,
         fleet.routes,
+        ilink_login.routes,
         inbox.routes,
         providers.routes,
         skills.routes,

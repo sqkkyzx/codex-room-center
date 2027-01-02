@@ -110,6 +110,8 @@ systemctl status room-node.service --no-pager
 
 ## 4. 先在测试群预览
 
+如果只用本人微信私聊，完成下面第 1 步后，按[微信 iLink 扫码说明](ilink.md)操作即可。Center 主动向微信发起 HTTPS 长轮询，不必开放 WorkTool 回调。节点和运行容器仍需能访问 Center。两种通道可以共用一个 Center。
+
 如需用关键词生成身份设定，先在「管理 → 系统模型」配置独立的代填模型、密钥和每日上限。默认只允许平台管理员使用。选择向租户开放时，各租户管理员共享这套连接的额度。群聊服务单独配置。[完整设置步骤和数据范围](settings.md)
 
 1. 在「租户管理」新建租户。保存租户访问密钥，在「模型服务」给该租户添加兼容 Responses 的连接，并设置租户「请求上限」。上限按 UTC 日统计，0 表示不限。一次 Codex 轮次可能调用模型多次，预览也计数。
@@ -121,6 +123,8 @@ systemctl status room-node.service --no-pager
 WorkTool 按[文本发送接口](https://doc.worktool.ymdyes.cn/api-23520034)提交，按[执行记录](https://doc.worktool.ymdyes.cn/api-43575628)查询。发送目标优先使用备注，缺少备注才用群名。状态 `accepted` 表示命令已受理，`succeeded` 表示查到成功执行记录，均无法证明群成员已读。对于 `unknown` 不自动重发，应先在设备上核实。
 
 ## 5. 停用、恢复与升级
+
+首次加入 iLink 时，同步升级 Center 和 Runtime，运行时镜像中需带上 `weixin-direct`。启动时 Center 会更新原有数据库结构，原有机器人继续使用 WorkTool。每个数据库只运行一个 Center。iLink 的暂停、断开和重新扫码见[连接管理](ilink.md#暂停断开和重连)。
 
 - 如需切换同机引擎，先暂停群会话，在旧引擎上确认相关容器和网络已回收，再停止 Node。保留相同的节点凭据和 `ROOM_DATA`，在新引擎导入镜像，更新 `node.env` 后重启 Node。先在预览中验证原 thread。不要让两个调度进程同时管理同一组数据。迁移 Center 时还需保留原数据库与加密密钥，避免同时运行两个 Center。
 

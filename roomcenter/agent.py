@@ -6,7 +6,7 @@ import re
 import aiohttp
 from aiohttp import web
 
-from . import conversation, providers
+from . import conversation, ilink, providers
 from .core import STORE, body, now, number, one, rows, string, uid
 from .endpoints import endpoint
 
@@ -58,6 +58,18 @@ async def claim(req):
         )
         if not events:
             return web.json_response({"wait": 2})
+        # A run interrupted after room_send can be claimed again with the same anchor.
+        # Its reply already consumes that anchor, so newer events need their own turn.
+        if len(events) > 1:
+            prior = await one(
+                c,
+                """SELECT j.last_seq FROM replies b JOIN runs j
+                   ON j.room_id=b.room_id AND j.id=b.run_id
+                   WHERE b.room_id=%s AND b.anchor=%s""",
+                (r["id"], events[0]["seq"]),
+            )
+            if prior:
+                events = [event for event in events if event["seq"] <= prior["last_seq"]]
         # Never split one message across turns. Keep giant callback batches bounded.
         batch = []
         total = 0
@@ -71,6 +83,11 @@ async def claim(req):
                 break
             batch.append(event)
             total += size
+        direct = r["room_type"] == 2
+        if direct and can_send:
+            can_send = s.cfg.allow_ilink and bool(
+                await ilink.reply_context(c, r["id"], batch[0]["seq"], batch[-1]["seq"])
+            )
         cfg = await providers.effective(c, r["profile_id"])
         if not cfg or not cfg["secret"]:
             return web.json_response({"wait": 5})
@@ -90,6 +107,8 @@ async def claim(req):
             (r["profile_id"],),
         )
         profile.update({k: cfg[k] for k in ("model", "speed", "effort")})
+        if direct:
+            profile["channel"] = "ilink"
         profile["room_identity"] = r["identity_text"]
         profile["skills"] = await rows(
             c,

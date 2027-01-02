@@ -36,9 +36,13 @@ cp roomcenter/*.py roomcenter/schema.sql "$layer/opt/room/roomcenter/"
 cp roomcenter/static/{app.js,app.js.gz,index.html,style.css,style.css.gz,mark.svg,notices.txt} "$layer/opt/room/roomcenter/static/"
 make_image center roomcenter
 rm -rf "$layer/opt/room/roomcenter" "$layer/opt/room/node"
-mkdir -p "$layer/opt/room/runtime/.agents/skills/room-chat"
+mkdir -p "$layer/opt/room/runtime"
 cp runtime/*.py "$layer/opt/room/runtime/"
-cp runtime/.agents/skills/room-chat/SKILL.md "$layer/opt/room/runtime/.agents/skills/room-chat/"
+for skill in room-chat weixin-direct; do
+    dest="$layer/opt/room/runtime/.agents/skills/$skill"
+    mkdir -p "$dest"
+    cp "runtime/.agents/skills/$skill/SKILL.md" "$dest/"
+done
 mkdir -p "$layer/opt/bin"
 install -m 755 "$(command -v codex)" "$layer/opt/bin/codex"
 make_image runtime runtime.worker

@@ -133,6 +133,39 @@ async def test_system_model_permissions_draft_only_and_quota(client):
         assert not (await call(client, "/api/state", f.admin, "GET"))["system_model"]
 
 
+async def test_private_draft_uses_only_the_requested_field_and_private_prompt(client):
+    f = await setup(client)
+    store = client.app[STORE]
+    calls = []
+    draft = {"room_identity": "叫我小北，回答简短。"}
+
+    async def upstream(req):
+        calls.append(await req.json())
+        return stream(draft)
+
+    gateway = web.Application()
+    gateway.router.add_post("/responses", upstream)
+    async with TestServer(gateway) as server:
+        store.cfg = replace(store.cfg, responses=str(server.make_url("/responses")))
+        await call(client, SYSTEM, f.admin, tenant_access=True, **CONFIG)
+        form = {"target": "direct_identity", "room_identity": "小北，简短"}
+        for extra in ("identity_text", "instructions", "room_id", "messages", "prompt"):
+            await call(client, API, f.tenant_key, expected=400, **form, **{extra: "不外发"})
+        assert not calls
+        assert await call(client, API, f.tenant_key, **form) == {"draft": draft}
+        await call(client, API, f.tenant_key, **(form | {"target": "room_identity"}))
+    private, group = calls
+    assert "一对一私聊" in private["instructions"] and "群聊" not in private["instructions"]
+    assert "群聊" in group["instructions"]
+    assert private["input"] == group["input"]
+    assert json.loads(private["input"][0]["content"][0]["text"]) == {
+        "edit_only": ["room_identity"],
+        "draft": {"room_identity": form["room_identity"]},
+    }
+    assert private["text"]["format"]["schema"]["required"] == ["room_identity"]
+    assert private["store"] is False
+
+
 async def test_partial_edits_and_invalid_outputs(client):
     f = await setup(client)
     store = client.app[STORE]

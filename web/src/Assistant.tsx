@@ -13,12 +13,14 @@ type Draft = Partial<Record<Field, string>>;
 type Target = Field | "both";
 export function DraftBar({
   state,
+  direct = false,
   api,
   values,
   onApply,
   onBusy,
 }: {
   state: Snapshot;
+  direct?: boolean;
   api: Client;
   values: Draft;
   onApply: (data: Draft) => void;
@@ -77,7 +79,11 @@ export function DraftBar({
       const { draft } = await api<{ draft: Draft }>(
         "/api/assistant/fill",
         "POST",
-        { ...values, target },
+        {
+          ...values,
+          target:
+            direct && target === "room_identity" ? "direct_identity" : target,
+        },
         request.signal,
       );
       if (request.signal.aborted) return;
@@ -109,7 +115,7 @@ export function DraftBar({
           disabled={!!pending}
           onClick={() => void fill(room ? "room_identity" : "both")}
         >
-          {room ? "AI 优化本群设定" : "AI 代填"}
+          {room ? (direct ? "AI 优化私聊设定" : "AI 优化本群设定") : "AI 代填"}
         </Button>
         {!room && (
           <>
@@ -161,7 +167,9 @@ export function DraftBar({
           : undo && matches(undo.after, values)
             ? "已填入草稿，保存后生效。"
             : room
-              ? "只将本群补充设定发送给系统模型。"
+              ? direct
+                ? "只将私聊补充设定发送给系统模型。"
+                : "只将本群补充设定发送给系统模型。"
               : "在下方写几个词即可。只将两栏文字发送给系统模型。"}
       </small>
       {error && (

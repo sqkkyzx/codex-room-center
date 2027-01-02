@@ -1,12 +1,14 @@
 import { AssistantAccess } from "./Assistant";
 import { Choice, ProfileFields, ProviderFields, RoomFields } from "./Settings";
 import { SkillDialog } from "./SkillDialog";
+import { ILinkLogin } from "./ILinkLogin";
 import {
   Alert,
   Button,
   Input,
   InputPassword,
   Modal,
+  Segmented,
   TextArea,
   toast,
 } from "@lobehub/ui";
@@ -27,6 +29,7 @@ type Props = {
   api: Client;
   onClose: () => void;
   onSaved: () => void;
+  onOpenRoom: (id: string) => void;
 };
 const modes = [
   { id: "adaptive", name: "按需运行" },
@@ -83,10 +86,18 @@ function OneTime({ result, onClose }: { result: Result; onClose: () => void }) {
   );
 }
 
-export function Editor({ request: r, state, api, onClose, onSaved }: Props) {
+export function Editor({
+  request: r,
+  state,
+  api,
+  onClose,
+  onSaved,
+  onOpenRoom,
+}: Props) {
   const preselected =
     r.kind === "rooms"
-      ? r.channel?.tenant_id
+      ? (r.channel?.tenant_id ??
+        state.channels.find((c) => c.kind === "worktool")?.tenant_id)
       : r.kind === "profiles"
         ? r.source?.tenant_id
         : r.kind === "providers"
@@ -97,6 +108,7 @@ export function Editor({ request: r, state, api, onClose, onSaved }: Props) {
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [drafting, setDrafting] = useState(false);
+  const [channelKind, setChannelKind] = useState("worktool");
   const lock = useRef(false);
   if (r.kind === "skills")
     return (
@@ -122,7 +134,21 @@ export function Editor({ request: r, state, api, onClose, onSaved }: Props) {
   const tenantLabel = (
     <small>租户 · {state.tenants.find((t) => t.id === tenant)?.name}</small>
   );
-  const channels = state.channels.filter((c) => c.tenant_id === tenant);
+  const channels = state.channels.filter(
+    (c) => c.tenant_id === tenant && c.kind === "worktool",
+  );
+  const channelPicker = (
+    <Segmented
+      block
+      disabled={busy}
+      value={channelKind}
+      onChange={setChannelKind}
+      options={[
+        { value: "worktool", label: "WorkTool 群聊" },
+        { value: "ilink", label: "微信 iLink" },
+      ]}
+    />
+  );
   const mode = (initial = "adaptive") => (
     <Choice name="mode" label="运行方式" options={modes} initial={initial} />
   );
@@ -135,6 +161,24 @@ export function Editor({ request: r, state, api, onClose, onSaved }: Props) {
       initial={pid}
     />
   );
+  if (
+    r.kind === "reconnect" ||
+    (r.kind === "channels" && channelKind === "ilink")
+  ) {
+    return (
+      <ILinkLogin
+        channel={r.kind === "reconnect" ? r.channel : undefined}
+        state={state}
+        api={api}
+        onClose={onClose}
+        onSaved={onSaved}
+        onOpenRoom={onOpenRoom}
+        picker={channelPicker}
+        tenant={tenant}
+        onTenant={setTenant}
+      />
+    );
+  }
   let title: string;
   let fields: ReactNode = null;
   let note = "";
@@ -191,6 +235,7 @@ export function Editor({ request: r, state, api, onClose, onSaved }: Props) {
       title = titles.channels;
       fields = (
         <>
+          {channelPicker}
           {scoped}
           <Input
             required
@@ -215,6 +260,14 @@ export function Editor({ request: r, state, api, onClose, onSaved }: Props) {
         </>
       );
       note = "保存后请在 WorkTool 填入专属回调地址，开启接收新消息。";
+      break;
+    case "disconnect":
+      title = "断开微信 iLink";
+      action = "确认断开";
+      danger = true;
+      fields = <strong className="subject">{r.channel.name}</strong>;
+      note =
+        "将停止本地收发、暂停私聊并切回预览。历史记录和设置会保留。若微信仍显示已绑定，请按微信端提示解除。恢复连接时需使用原微信重新扫码。";
       break;
     case "profiles":
       title = r.edit ? "编辑模板" : r.source ? "复制为新模板" : titles.profiles;
@@ -247,7 +300,7 @@ export function Editor({ request: r, state, api, onClose, onSaved }: Props) {
         ).length;
         if (used)
           note =
-            "将更新 " + used + " 个群，保留会话历史，终止当前轮次并切回预览。";
+            "将更新 " + used + " 个会话，保留历史，终止当前轮次并切回预览。";
       }
       break;
     case "system":
@@ -281,7 +334,7 @@ export function Editor({ request: r, state, api, onClose, onSaved }: Props) {
       action = "确认移除";
       danger = true;
       note =
-        "删除平台代填密钥并停用 AI 代填。群聊使用的模型服务和已有模板会保留。";
+        "删除平台代填密钥并停用 AI 代填。会话使用的模型服务和已有模板会保留。";
       break;
     case "providers":
       title = r.copy
@@ -304,7 +357,7 @@ export function Editor({ request: r, state, api, onClose, onSaved }: Props) {
       );
       note =
         r.source && !r.copy
-          ? "更改地址、模型、速度或推理强度会让关联群切回预览。只轮换密钥不会中断会话。"
+          ? "更改地址、模型、速度或推理强度会让关联会话切回预览。只轮换密钥不会中断会话。"
           : "仅支持 Responses 流式接口。首条连接会成为该租户的默认服务。";
       break;
     case "activate":
@@ -316,7 +369,7 @@ export function Editor({ request: r, state, api, onClose, onSaved }: Props) {
         </strong>
       );
       note =
-        "跟随默认服务的群会结束当前轮次并切回预览，保留聊天历史。新服务会收到后续请求和历史上下文，固定到其他服务的模板不受影响。";
+        "跟随默认服务的会话将结束当前轮次并切回预览，保留聊天历史。新服务会收到后续请求和历史上下文，固定到其他服务的模板不受影响。";
       break;
     case "removeSkill":
     case "removeProvider":
@@ -333,7 +386,7 @@ export function Editor({ request: r, state, api, onClose, onSaved }: Props) {
       note =
         "将删除「" +
         r.sender +
-        "」在本群的偏好摘录。原有消息和 Codex 会话历史会保留。";
+        "」在此会话中的偏好摘录。原有消息和 Codex 会话历史会保留。";
       break;
     case "rooms":
       title = titles.rooms;
@@ -386,7 +439,7 @@ export function Editor({ request: r, state, api, onClose, onSaved }: Props) {
       );
       note = channels.length
         ? "绑定后保持暂停，仍然收件。请核对群名、备注和节点后再启用。"
-        : "请先为该租户接入机器人。";
+        : "微信私聊在扫码后自动创建。请先为该租户接入 WorkTool 再绑定群。";
       break;
     case "config":
       title = "会话配置";
@@ -447,14 +500,21 @@ export function Editor({ request: r, state, api, onClose, onSaved }: Props) {
       fields = (
         <TextArea
           name="text"
-          label="给本群 Codex 的指令"
+          label={
+            r.room.room_type === 2
+              ? "给私聊 Codex 的指令"
+              : "给本群 Codex 的指令"
+          }
           required
           rows={5}
           maxLength={4000}
           placeholder="补充背景，或说明希望 Codex 何时跟进"
         />
       );
-      note = "指令不会直接转发到群。已获实发授权的会话可能根据指令主动发言。";
+      note =
+        r.room.room_type === 2
+          ? "指令仅供 Codex 参考，不能单独触发微信实发。"
+          : "指令不会直接转发到群。已获实发授权的会话可能根据指令主动发言。";
       break;
     case "enable":
       action = title = r.room.fault ? "重试会话" : "启用会话";
@@ -470,14 +530,21 @@ export function Editor({ request: r, state, api, onClose, onSaved }: Props) {
     case "disable":
       action = title = "暂停会话";
       note =
-        "会话和工作目录会保留。新消息继续进入收件箱，已提交到 WorkTool 的消息无法撤回。";
+        "会话和工作目录会保留。通道在线时继续收件，已提交到" +
+        (r.room.room_type === 2 ? "微信" : " WorkTool ") +
+        "的消息无法撤回。";
       break;
     case "live":
       danger = !r.room.live;
       action = title = danger ? "授权实发" : "切回预览";
-      note = danger
-        ? "请确认机器人不会命中同名对象。仅启用且授权后收到的新消息允许实发。"
-        : "已提交到 WorkTool 的消息无法撤回。";
+      note =
+        r.room.room_type === 2
+          ? danger
+            ? "发送目标是本人扫码绑定的微信。会话启用并授权后，平台只允许回复新收到的、未超过 30 分钟且上下文有效的私聊消息。内部指令和提醒不能单独触发实发。"
+            : "已提交到微信的消息无法撤回。"
+          : danger
+            ? "请确认机器人不会命中同名对象。仅启用且授权后收到的新消息允许实发。"
+            : "已提交到 WorkTool 的消息无法撤回。";
       if (danger)
         fields = (
           <Input
@@ -513,6 +580,12 @@ export function Editor({ request: r, state, api, onClose, onSaved }: Props) {
       let response: Result;
       if (r.kind === "system")
         response = await api("/api/system-model", "POST", data);
+      else if (r.kind === "disconnect")
+        response = await api(
+          "/api/ilink/channels/" + r.channel.id + "/disconnect",
+          "POST",
+          {},
+        );
       else if (r.kind === "removeSystem")
         response = await api("/api/system-model", "DELETE");
       else if (r.kind === "activate")

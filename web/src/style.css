@@ -416,6 +416,26 @@ button:disabled {
 .form-tip {
   font-size: 13px;
 }
+.ilink-qr,
+.ilink-progress {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  text-align: center;
+}
+.ilink-qr svg {
+  max-width: 100%;
+  height: auto;
+  border-radius: var(--lobe-border-radius-lg);
+  border: 1px solid var(--line);
+}
+.ilink-progress {
+  padding: 24px 0;
+}
+.ilink-progress svg {
+  color: var(--inbound);
+}
 .form-buttons {
   justify-content: flex-end;
   border-top: 1px solid var(--line);

@@ -299,7 +299,7 @@ async def test_preview_restart_revokes_old_grants_and_cancels_unsent_work(client
     cfg = client.app[STORE].cfg
     async with TestClient(TestServer(app(replace(cfg, live=False)))) as preview:
         await call(preview, "/runtime/claim", key, expected=403)
-        await call(preview, f.hook, **dict(EVENT, messageId="during"))
+        await call(preview, f.hook, **dict(EVENT, messageId="during", spoken="预览时的新问题"))
         await call(preview, f.path, f.admin, "PATCH", live=True, enabled=False, expected=409)
         history = await call(preview, f.path + "/history", f.admin, "GET")
         assert history["runs"][0]["state"] == history["replies"][0]["state"] == "cancelled"
@@ -309,10 +309,23 @@ async def test_preview_restart_revokes_old_grants_and_cancels_unsent_work(client
         assert not room["live"] and room["wake_at"] is None and room["pending"] == 2
         await call(live, f.path, f.admin, "PATCH", live=True)
         token = (await call(live, "/node/sync", f.node))["desired"][0]["token"]
-        job = await call(live, "/runtime/claim", token)
-        assert not job["live"] and len(job["messages"]) == 2
         with patch("roomcenter.inbox.WorkTool.send", new=AsyncMock()) as send:
-            await dispatch(live.app[STORE])
+            for body, expected in [(EVENT["spoken"], "cancelled"), ("预览时的新问题", "preview")]:
+                job = await call(live, "/runtime/claim", token)
+                assert not job["live"] and [m["body"] for m in job["messages"]] == [body]
+                reply = await call(
+                    live,
+                    "/runtime/tools/room_send",
+                    token,
+                    run_id=job["run_id"],
+                    arguments={"text": "预览回复"},
+                )
+                assert reply["state"] == expected
+                await call(
+                    live, "/runtime/finish", token, run_id=job["run_id"], outcome="completed"
+                )
+                await dispatch(live.app[STORE])
+            assert "wait" in await call(live, "/runtime/claim", token)
             send.assert_not_awaited()
 
 

@@ -1,5 +1,7 @@
 """Tenant-scoped console API. One-time credentials never appear in listings."""
 
+import time
+
 from aiohttp import web
 
 from . import providers, skills
@@ -27,8 +29,12 @@ async def state(req):
         )
         channels = await rows(
             c,
-            """SELECT id,name,tenant_id,bot_name,last_event FROM channels
-            WHERE %s::text IS NULL OR tenant_id=%s ORDER BY id""",
+            """SELECT h.id,h.name,h.tenant_id,h.bot_name,h.last_event,h.kind,
+               coalesce(a.status,'ready') AS status, coalesce(a.last_sync,0) AS last_sync,
+               coalesce(nullif(a.error,''),a.send_error,'') AS error, r.id AS room_id
+               FROM channels h LEFT JOIN ilink_accounts a ON a.channel_id=h.id
+               LEFT JOIN rooms r ON r.channel_id=h.id AND r.room_type=2
+               WHERE %s::text IS NULL OR h.tenant_id=%s ORDER BY h.id""",
             param,
         )
         profiles = await rows(
@@ -57,7 +63,8 @@ async def state(req):
             c,
             """SELECT r.*,
            (SELECT count(*) FROM messages m WHERE m.room_id=r.id AND m.seq>r.cursor_seq) AS pending,
-           (SELECT count(*) FROM messages m WHERE m.room_id=r.id AND m.received>=%s AND m.kind='group') AS received,
+           (SELECT count(*) FROM messages m WHERE m.room_id=r.id AND m.received>=%s
+               AND m.kind IN ('group','direct')) AS received,
            (SELECT count(*) FROM replies b WHERE b.room_id=r.id AND b.created>=%s
               AND b.state IN ('succeeded','accepted','preview')) AS replied,
            (SELECT coalesce(sum(tokens),0)::bigint FROM runs j WHERE j.room_id=r.id AND j.started>=%s) AS tokens
@@ -70,7 +77,7 @@ async def state(req):
             c,
             """WITH events AS (
              SELECT m.received AS ts,1 AS inbound,0 AS outbound FROM messages m
-                 JOIN rooms r ON r.id=m.room_id WHERE m.received>=%s AND m.kind='group'
+                 JOIN rooms r ON r.id=m.room_id WHERE m.received>=%s AND m.kind IN ('group','direct')
                  AND (%s::text IS NULL OR r.tenant_id=%s)
              UNION ALL
              SELECT b.created,0,1 FROM replies b JOIN rooms r ON r.id=b.room_id
@@ -105,6 +112,7 @@ async def state(req):
         dict(
             admin=not principal,
             live_allowed=s.cfg.live,
+            ilink_allowed=s.cfg.allow_ilink,
             tenants=tenants,
             channels=channels,
             nodes=nodes,
@@ -180,6 +188,8 @@ async def make_node(req):
 async def make_channel(req):
     s = req.app[STORE]
     data = await body(req)
+    if data.get("kind", "worktool") != "worktool":
+        raise web.HTTPBadRequest(text="微信 iLink 需由本人扫码接入")
     async with s.db.connection() as c:
         principal = await s.principal(req, c)
         tid = tenant_id(principal, data)
@@ -217,7 +227,7 @@ async def rotate(req):
         if resource == "channels":
             row = await one(
                 c,
-                """UPDATE channels SET hook_hash=%s WHERE id=%s AND
+                """UPDATE channels SET hook_hash=%s WHERE id=%s AND kind='worktool' AND
                 (%s::text IS NULL OR tenant_id=%s) RETURNING tenant_id""",
                 (digest(key), rid, principal, principal),
             )
@@ -312,6 +322,13 @@ async def make_room(req):
         rt = number(data, "room_type", 1, 3, 1)
         if rt not in (1, 3):
             raise web.HTTPBadRequest(text="仅支持群聊")
+        if not await one(
+            c,
+            """SELECT id FROM channels WHERE id=%s AND tenant_id=%s
+                                      AND kind='worktool'""",
+            (string(data, "channel_id"), tid),
+        ):
+            raise web.HTTPBadRequest(text="请使用本租户的 WorkTool 通道绑定群聊")
         group = name(data, "group_name")
         remark = name(data, "remark", True)
         node = string(data, "node_id", optional=True) or None
@@ -363,6 +380,20 @@ async def update_room(req):
             raise web.HTTPForbidden(text="仅平台管理员可更改节点和发信授权")
         desired = flag(data, "enabled", room["enabled"])
         live = flag(data, "live", room["live"])
+        direct = room["room_type"] == 2
+        if (
+            direct
+            and (desired or live)
+            and (
+                not s.cfg.allow_ilink
+                or not await one(
+                    c,
+                    "SELECT 1 FROM ilink_accounts WHERE channel_id=%s AND credentials IS NOT NULL",
+                    (room["channel_id"],),
+                )
+            )
+        ):
+            raise web.HTTPConflict(text="微信连接已断开，请重新扫码")
         if live and not s.cfg.live:
             raise web.HTTPConflict(text="服务端未启用真实发送")
         node = string(data, "node_id") if "node_id" in data else room["node_id"]
@@ -374,7 +405,9 @@ async def update_room(req):
         if not await one(
             c, "SELECT id FROM profiles WHERE id=%s AND tenant_id=%s", (pid, room["tenant_id"])
         ):
-            raise web.HTTPBadRequest(text="请检查本群的 Agent 模板")
+            raise web.HTTPBadRequest(text="请检查会话的 Agent 模板")
+        if direct and pid != room["profile_id"]:
+            await skills.check_direct_profile(c, pid)
         if desired:
             cfg = await providers.effective(c, pid)
             if not cfg or not cfg["secret"]:
@@ -404,6 +437,11 @@ async def update_room(req):
                 WHERE id=%s""",
                 (rid, rid),
             )
+            if direct:
+                await c.execute(
+                    "UPDATE ilink_accounts SET live_from_ms=%s WHERE channel_id=%s",
+                    (time.time_ns() // 1_000_000 if desired and live else 0, room["channel_id"]),
+                )
         if room["active_run"]:
             await c.execute(
                 "UPDATE runs SET state='cancelled',finished=%s WHERE id=%s",

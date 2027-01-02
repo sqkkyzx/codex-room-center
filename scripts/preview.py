@@ -25,6 +25,7 @@ def preview_config(dsn, address, allow_system_model=False):
         worktool="http://127.0.0.1:1",
         dispatcher=False,
         allow_room_models=False,
+        allow_ilink=False,
         allow_console_models=allow_system_model,
     )
 

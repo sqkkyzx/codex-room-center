@@ -44,7 +44,7 @@ docker compose --env-file /etc/room-center/compose.env -f deploy/compose.yaml --
 docker compose --env-file /etc/room-center/compose.env -f deploy/compose.yaml --profile node ps
 ```
 
-后台应在几秒后显示节点心跳。之后添加[模型、身份和 Skill](settings.md)，按[测试群预览步骤](deployment.md#4-先在测试群预览)绑定 WorkTool。默认 `ENABLE_LIVE_SEND=0`。要实发时需在配置中修改总开关，重新执行带 `--profile node` 的启动命令，再由平台管理员逐群确认。预览也会消耗外部模型额度。
+后台应在几秒后显示节点心跳。之后添加[模型、身份和 Skill](settings.md)，选择[扫码接入微信 iLink 私聊](ilink.md)或[绑定 WorkTool 测试群](deployment.md#4-先在测试群预览)。单用 iLink 时无需开放 WorkTool 回调。默认 `ENABLE_LIVE_SEND=0`。要实发时需在配置中修改总开关，重新执行带 `--profile node` 的启动命令，再由平台管理员逐个会话确认。预览也会消耗外部模型额度。
 
 只有 Node 进程需要访问引擎。启用 `node` 会将本机 Docker socket 挂到该容器，视同授予主机管理员权限。该容器只接收节点凭据和运行参数。Center、PostgreSQL、各群容器均不挂载引擎 socket。不要向租户开放修改 Compose 文件、运行镜像或挂载路径的权限。[Docker 守护进程访问控制](https://docs.docker.com/engine/security/) · [Compose profiles](https://docs.docker.com/compose/how-tos/profiles/)
 

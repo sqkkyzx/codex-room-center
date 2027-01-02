@@ -141,6 +141,19 @@ def parse(data):
     return dict(name=slug, description=description, content=content, docs=docs)
 
 
+async def check_direct_profile(c, pid):
+    # The name was valid for user-installed group skills before iLink was added.
+    if await one(
+        c,
+        """SELECT 1 FROM profile_skills p JOIN skills s ON s.id=p.skill_id
+                            WHERE p.profile_id=%s AND s.name='weixin-direct'""",
+        (pid,),
+    ):
+        raise web.HTTPBadRequest(
+            text="微信私聊已有内置 weixin-direct，请选择未安装同名 Skill 的模板"
+        )
+
+
 async def attach(c, tid, pid, ids):
     if (
         not isinstance(ids, list)
@@ -158,6 +171,8 @@ async def attach(c, tid, pid, ids):
     await c.execute("DELETE FROM profile_skills WHERE profile_id=%s", (pid,))
     for pos, sid in enumerate(ids):
         await c.execute("INSERT INTO profile_skills VALUES(%s,%s,%s,%s)", (tid, pid, sid, pos))
+    if await one(c, "SELECT 1 FROM rooms WHERE profile_id=%s AND room_type=2", (pid,)):
+        await check_direct_profile(c, pid)
 
 
 @routes.post("/api/skills/inspect")

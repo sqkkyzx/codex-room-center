@@ -18,6 +18,12 @@ export type Tenant = Named & {
   requests: number;
 };
 export type Channel = Named & {
+  kind: "worktool" | "ilink";
+  status:
+    "ready" | "connecting" | "online" | "retrying" | "expired" | "disconnected";
+  last_sync: number;
+  room_id: string | null;
+  error: string;
   tenant_id: string;
   bot_name: string;
   last_event: number;
@@ -88,6 +94,7 @@ export type Room = {
 export type Snapshot = {
   admin: boolean;
   live_allowed: boolean;
+  ilink_allowed: boolean;
   server_time: number;
   tenants: Tenant[];
   channels: Channel[];
@@ -137,6 +144,7 @@ export type History = {
 };
 export type DialogAction =
   | { kind: "tenants" | "nodes" | "channels" }
+  | { kind: "reconnect" | "disconnect"; channel: Channel }
   | { kind: "rooms"; channel?: Channel }
   | { kind: "profiles"; source?: Profile; edit?: boolean }
   | { kind: "system" | "removeSystem" }
@@ -189,12 +197,12 @@ export const pages: Record<Page, string> = {
   audit: "操作记录",
 };
 export const descriptions: Record<Page, string> = {
-  home: "近 24 小时的群消息、Agent 回复和资源用量",
+  home: "近 24 小时的消息、Agent 回复和资源用量",
   system:
-    "供控制台 AI 代填使用。单独管理密钥和每日额度，不影响群聊的模型选择。",
-  rooms: "每个群保留独立的 Codex 会话和工作目录。",
-  channels: "接收已绑定群的消息，包含没有 @ 机器人的发言。",
-  profiles: "设置身份、发言习惯、模型和 Skill。每个群还可以补充自己的设定。",
+    "供控制台 AI 代填使用。单独管理密钥和每日额度，不影响会话的模型选择。",
+  rooms: "每个群和微信私聊都保留独立的 Codex 会话和工作目录。",
+  channels: "用 WorkTool 接收群消息，或用微信 iLink 扫码接入本人的私聊。",
+  profiles: "设置身份、发言习惯、模型和 Skill。每个会话还可以补充自己的设定。",
   skills: "安装到租户后，在 Agent 模板里勾选需要的 Skill。",
   providers:
     "每个租户可保存多套 Responses 连接。模板可以跟随默认服务，也可以单独指定。",
@@ -241,6 +249,10 @@ const labels: Record<string, string> = {
   "profile.created": "创建模板",
   "node.created": "注册节点",
   "channel.created": "接入机器人",
+  "ilink.bound": "绑定微信私聊",
+  "ilink.reconnected": "重新绑定微信私聊",
+  "ilink.disconnected": "断开微信私聊",
+  "ilink.expired": "微信授权失效",
   "tenant.created": "新建租户",
   "room.bound": "绑定会话",
   "channels.rotated": "更新回调地址",
@@ -277,6 +289,16 @@ export const since = (ts: number, now: number) => {
 };
 export const findName = (records: Named[], id: string | null) =>
   records.find((r) => r.id === id)?.name ?? "未分配";
+export const needsScan = (c: Channel) =>
+  c.status === "expired" || c.status === "disconnected";
+export const connectionLabel = {
+  ready: "已绑定",
+  connecting: "正在连接",
+  online: "在线",
+  retrying: "正在重连",
+  expired: "授权已失效",
+  disconnected: "已断开",
+} satisfies Record<Channel["status"], string>;
 export const filterOptions = {
   all: "全部状态",
   active: "在线",
@@ -311,6 +333,15 @@ export const errorText = (e: unknown) =>
     ? e.message
     : "请求失败，请检查网络连接。";
 
+export class ApiError extends Error {
+  constructor(
+    public readonly status: number,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
 export function createClient(key: string, expire: () => void): Client {
   return async <T>(
     path: string,
@@ -336,7 +367,10 @@ export function createClient(key: string, expire: () => void): Client {
       throw new Error("访问密钥无效或已过期");
     }
     if (!result.ok)
-      throw new Error((await result.text()).slice(0, 140) || "请求失败");
+      throw new ApiError(
+        result.status,
+        (await result.text()).slice(0, 140) || "请求失败",
+      );
     return (await result.json()) as T;
   };
 }

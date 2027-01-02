@@ -1,7 +1,7 @@
 [project]
 name = "codex-room-center"
 version = "0.1.0"
-description = "WorkTool multi-tenant rooms with isolated Codex threads on Kiri or Docker Engine"
+description = "WorkTool groups and Weixin iLink DMs with isolated Codex sessions on Docker or Kiri"
 requires-python = ">=3.12"
 dependencies = [
     "aiohttp==3.14.3",
